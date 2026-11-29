@@ -95,5 +95,30 @@ ln -s /tmp/not-a-module "$moddir/ModuleOther.so"
 printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=Other' > "$tmp/plugin-link.conf"
 ORP_SVXLINK_MODULE_DIR="$moddir" check "$tmp/plugin-link.conf" ModuleEchoLink.conf fail
 
+libroot=$tmp/pi-lib
+mkdir -p "$libroot/usr/local/lib/svxlink"
+printf 'tcl\n' > "$libroot/usr/local/lib/svxlink/ModuleTcl.so"
+printf '%s\n' '[ModuleAlertMode]' 'NAME=AlertMode' 'ID=3' 'TIMEOUT=60' 'PLUGIN_NAME=Tcl' > "$tmp/tcl-local.conf"
+(
+	unset ORP_SVXLINK_MODULE_DIR
+	ORP_ROOT="$libroot" check "$tmp/tcl-local.conf" ModuleAlertMode.conf pass
+)
+echo "ok: plugin_so finds ModuleTcl.so under /usr/local/lib/svxlink"
+
+sed -n '/^function modules_include()/,/^}/p' "$ROOT_DIR/install/scripts/orp_helper" > "$tmp/modules.sh"
+# shellcheck disable=SC1091
+. "$tmp/modules.sh"
+printf 'MODULES=ModuleHelp\n' > "$tmp/modules.conf"
+if ! modules_include "$tmp/modules.conf" ModuleHelp.conf; then
+	echo "FAIL: ModuleHelp was not in MODULES" >&2
+	exit 1
+fi
+if modules_include "$tmp/modules.conf" ModuleAlertMode.conf; then
+	echo "FAIL: a disabled ModuleAlertMode.conf was treated as published" >&2
+	exit 1
+fi
+grep -q 'ignored staged ${name}: not named in MODULES' "$ROOT_DIR/install/scripts/orp_helper"
+echo "ok: a staged module that is not in MODULES is not published"
+
 ORP_TEST_TMPDIR="$tmp" ORP_SVXLINK_MODULE_DIR="$moddir" php "$ROOT_DIR/upgrade/tests/module_conf_write_test.php" "$ROOT_DIR" "$tmp"
 echo "ok: module configs are one section and injected directives are refused"

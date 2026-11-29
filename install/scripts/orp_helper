@@ -1426,6 +1426,23 @@ function port_logic_name_ok() {
 	[[ "$1" =~ ^ORP_(Repeater|Simplex)Logic_Port[0-9]+\.tcl$ ]]
 }
 
+function modules_include() {
+	local file=$1 name=$2 line item
+	name=${name%.conf}
+	while IFS= read -r line; do
+		line=${line#MODULES=}
+		IFS=',' read -r -a items <<< "$line"
+		for item in "${items[@]}"; do
+			item="${item#"${item%%[![:space:]]*}"}"
+			item="${item%"${item##*[![:space:]]}"}"
+			if [ "$item" = "$name" ]; then
+				return 0
+			fi
+		done
+	done < <(grep -E '^MODULES=' "$file" || true)
+	return 1
+}
+
 function logics_include() {
 	local file=$1 name=$2 line item
 	line=$(sed -n 's/^[[:space:]]*LOGICS[[:space:]]*=[[:space:]]*//p' "$file" | head -n 1)
@@ -1563,11 +1580,13 @@ def plugin_so(name):
         "/usr/local/lib/aarch64-linux-gnu/svxlink",
         "/usr/local/lib/arm-linux-gnueabihf/svxlink",
         "/usr/local/lib/x86_64-linux-gnu/svxlink",
+        "/usr/local/lib/svxlink/modules",
+        "/usr/local/lib/svxlink",
         "/usr/lib/aarch64-linux-gnu/svxlink",
         "/usr/lib/arm-linux-gnueabihf/svxlink",
         "/usr/lib/x86_64-linux-gnu/svxlink",
-        "/usr/local/lib/svxlink/modules",
         "/usr/lib/svxlink/modules",
+        "/usr/lib/svxlink",
     ):
         roots.append(prefix + rel)
     for root in roots:
@@ -1662,6 +1681,10 @@ function prepare_armed_companions() {
 			if [ -L "$dest" ]; then
 				echo "refused: ${dest} is a symbolic link" >&2
 				return 1
+			fi
+			if ! modules_include "$snapshot_for_logics" "$name"; then
+				echo "ignored staged ${name}: not named in MODULES" >&2
+				continue
 			fi
 			queue_companion "$src" "$dest" || return 1
 		done < <(find -P "$stage" -maxdepth 1 -type f -name 'Module*.conf' | sort)

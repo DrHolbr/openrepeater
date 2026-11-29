@@ -96,6 +96,25 @@ $cosSection = $cosRx['RX_Port1'];
 if (($cosSection['SQL_DET'] ?? '') !== 'VOX' || ($cosSection['VOX_THRESH'] ?? '') !== '32767' || ($cosSection['DEEMPHASIS'] ?? '') !== '0' || isset($cosSection['SQL_GPIOD_LINE'])) {
 	fail('degraded COS was not a held-closed VOX: ' . json_encode($cosSection));
 }
+$emptyPorts = $ports;
+$emptyPorts[1]['rxGPIO'] = '';
+$emptyPorts[1]['txGPIO'] = '';
+$emptyRx = (new SVXLink($settings, $emptyPorts, array()))->build_rx(1);
+$emptySection = $emptyRx['RX_Port1'];
+if (($emptySection['SQL_DET'] ?? '') !== 'VOX' || ($emptySection['VOX_THRESH'] ?? '') !== '32767' || ($emptySection['DEEMPHASIS'] ?? '') !== '0' || ($emptySection['VOX_FILTER_DEPTH'] ?? '') !== '150') {
+	fail('empty rxGPIO was not a held-closed VOX: ' . json_encode($emptySection));
+}
+if (($emptySection['SQL_DET'] ?? '') === 'NONE') {
+	fail('empty rxGPIO published SQL_DET=NONE');
+}
+$toneSettings = $settings;
+$toneSettings['rxTone'] = '100.0';
+$toneSettings['rxCtcssOpenThresh'] = '10';
+$toneSettings['rxCtcssCloseThresh'] = '5';
+$toneRx = (new SVXLink($toneSettings, $emptyPorts, array()))->build_rx(1);
+if (($toneRx['RX_Port1']['SQL_DET'] ?? '') !== 'CTCSS' || ($toneRx['RX_Port1']['SQL_DET'] ?? '') === 'VOX') {
+	fail('CTCSS-only publish changed: ' . json_encode($toneRx['RX_Port1']));
+}
 $sqlite = new SQLite3($db);
 $after = $sqlite->querySingle("SELECT rxGPIO || ',' || txGPIO || ',' || portLabel FROM ports WHERE portNum=1");
 $sqlite->close();

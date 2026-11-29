@@ -42,6 +42,58 @@ class SVXLink {
 	# Build Module Config Files
 	###############################################
 
+	private function moduleEnabled($cur_mod) {
+		return $cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true';
+	}
+
+	private function enabledModuleConfNames() {
+		$keep = array();
+		foreach ($this->modulesArray as $cur_mod) {
+			if (!is_array($cur_mod) || !$this->moduleEnabled($cur_mod)) {
+				continue;
+			}
+			$name = isset($cur_mod['svxlinkName']) ? (string)$cur_mod['svxlinkName'] : '';
+			if (preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+				continue;
+			}
+			$keep['Module'.$name.'.conf'] = true;
+		}
+		return $keep;
+	}
+
+	// Drop leftover Module*.conf files in the staged directory. Symlinks are
+	// left in place. Only regular files in that directory are removed.
+	private function removeStaleStagedModuleConfs($keep) {
+		$dir = '/var/lib/openrepeater/staged';
+		if (PathGuard::testFixture()) {
+			$root = getenv('ORP_ROOT');
+			if (!is_string($root) || $root === '' || $root[0] !== '/' || strpos($root, '..') !== false) {
+				return;
+			}
+			$dir = rtrim($root, '/') . $dir;
+		}
+		if (!is_dir($dir) || is_link($dir)) {
+			return;
+		}
+		$entries = scandir($dir);
+		if (!is_array($entries)) {
+			return;
+		}
+		foreach ($entries as $entry) {
+			if (preg_match('/^Module[A-Za-z0-9_]+\.conf$/', $entry) !== 1) {
+				continue;
+			}
+			$path = $dir . '/' . $entry;
+			if (is_link($path) || !is_file($path)) {
+				continue;
+			}
+			if (isset($keep[$entry])) {
+				continue;
+			}
+			unlink($path);
+		}
+	}
+
 	public function build_module_list() {
 
 		$this->write_module_configs();
@@ -74,6 +126,7 @@ class SVXLink {
 				$seenIds[$id] = $name;
 			}
 		}
+		$this->removeStaleStagedModuleConfs($this->enabledModuleConfNames());
 		foreach($this->modulesArray as $cur_mod) { 
 			if ($cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true') {
 				$module_config_array = array();
@@ -229,9 +282,9 @@ class SVXLink {
 					'SQL_GPIOD_LINE' => $resolved['line'],
 					'SQL_HANGTIME' => '10',
 				];
-			} elseif ($resolved['kind'] === 'absent_expander') {
+			} elseif ($resolved['kind'] === 'absent_expander' || $resolved['kind'] === 'empty') {
 				// 26.05.2 has no SQL_DET=NONE. VOX_THRESH is a short and
-				// 32767 is its maximum: the window must average 1.07 squared
+				// 32767 is its maximum: the window must average 10.7 squared
 				// full scale. Deemphasis feeds the squelch with +12 dB
 				// (Emphasis.h outputGain), so a clipped low tone or a pinned DC
 				// input opens it. DEEMPHASIS=0 leaves only the 48k->16k

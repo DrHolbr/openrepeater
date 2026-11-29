@@ -96,6 +96,31 @@ $built = $pluginOk->build_ini(array('ModuleEchoLink' => array('NAME' => 'EchoLin
 if (!is_string($built) || strpos($built, 'PLUGIN_NAME=EchoLink') === false) {
 	fail('a real PLUGIN_NAME library was refused');
 }
+$stage = $fixture . '/var/lib/openrepeater/staged';
+if (!mkdir($stage, 0755, true) && !is_dir($stage)) {
+	fail('staged dir');
+}
+file_put_contents($stage . '/ModuleAlertMode.conf', "[ModuleAlertMode]\nNAME=AlertMode\nPLUGIN_NAME=Tcl\n");
+$secret = $tmp . '/module-secret';
+file_put_contents($secret, "SECRET\n");
+if (!symlink($secret, $stage . '/ModuleLinked.conf')) {
+	fail('symlink');
+}
+$stale = new SVXLink(array(), array(), array(
+	array('moduleEnabled' => '0', 'svxlinkName' => 'AlertMode', 'svxlinkID' => '3', 'moduleKey' => '3'),
+	array('moduleEnabled' => '1', 'svxlinkName' => 'Probe', 'svxlinkID' => '4', 'moduleKey' => '4'),
+));
+$stale->write_module_configs();
+if (is_file($stage . '/ModuleAlertMode.conf')) {
+	fail('disabled ModuleAlertMode.conf was left in staged');
+}
+if (!is_link($stage . '/ModuleLinked.conf') || file_get_contents($secret) !== "SECRET\n") {
+	fail('a staged module symlink was followed');
+}
+if (!is_file($fixture . '/etc/svxlink/svxlink.d/ModuleProbe.conf')) {
+	fail('the enabled module was not written');
+}
+echo "ok: a stale disabled module config is removed and not published\n";
 if (isset($evil)) {
 	// The bad filename is not a destination the writer accepts.
 }
