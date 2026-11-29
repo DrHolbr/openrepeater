@@ -2024,6 +2024,46 @@ function drop_companion_dir() {
 	esac
 }
 
+# The UI stages gpio-degraded when an MCP23017 pin cannot be published.
+# Root installs that note, or removes it when the board is present again.
+function install_gpio_degraded_state() {
+	local stage src dest note
+	if [ "$(id -u)" -ne 0 ]; then
+		return 0
+	fi
+	stage=$(module_root_path /var/lib/openrepeater/staged)
+	dest=$(native_path /var/lib/openrepeater/gpio-degraded)
+	src="$stage/gpio-degraded"
+	if [ -L "$dest" ]; then
+		echo "refused: ${dest} is a symbolic link" >&2
+		return 1
+	fi
+	if [ -f "$src" ] && [ ! -L "$src" ]; then
+		note=$(mktemp)
+		if ! wwwdata_read_capped "$src" "$note"; then
+			rm -f "$note"
+			echo "refused: gpio degraded note was not read" >&2
+			return 1
+		fi
+		if grep -E -v '^(PTT|COS|GPIO) [0-9]+$' "$note" | grep -q .; then
+			rm -f "$note"
+			echo "refused: gpio degraded note is not a pin list" >&2
+			return 1
+		fi
+		if ! grep -E -q '^(PTT|COS|GPIO) [0-9]+$' "$note"; then
+			rm -f "$note"
+			echo "refused: gpio degraded note is empty" >&2
+			return 1
+		fi
+		mkdir -p -- "$(dirname "$dest")"
+		cat "$note" > "$dest"
+		chmod 644 "$dest"
+		rm -f "$note"
+		return 0
+	fi
+	rm -f -- "$dest"
+}
+
 function config_publish {
 	local dest parent snapshot backup sum_before sum_after rb_failed backup_parent staged
 	# Publish installs the config the UI wrote. It does not require a mode file.
@@ -2210,6 +2250,10 @@ function config_publish {
 	fi
 	rm -f "$courtesy_backup"
 	rm -rf "${COMPANION_DIR:-}"
+	if ! install_gpio_degraded_state; then
+		echo "refused: gpio degraded state was not installed" >&2
+		return 1
+	fi
 	echo "published ${dest}"
 	echo "snapshot=${sum_after}"
 	# tx-section= lines name every Tx section. The runtime= line is the summary.

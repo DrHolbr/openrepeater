@@ -279,6 +279,8 @@ class SVXLink {
 		$pin = isset($this->portsArray[$curPort]['txGPIO']) ? $this->portsArray[$curPort]['txGPIO'] : '';
 		$active = isset($this->portsArray[$curPort]['txGPIO_active']) ? $this->portsArray[$curPort]['txGPIO_active'] : 'high';
 		$resolved = GpioMap::resolvePublish($pin, $active);
+		// A missing MCP23017 leaves PTT as NONE for this run. It is not
+		// moved to another pin, and it is not SERIAL.
 		$ptt = array('PTT_TYPE' => 'NONE');
 		if ($resolved['kind'] === 'gpiod') {
 			$ptt = array(

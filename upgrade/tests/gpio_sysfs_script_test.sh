@@ -42,14 +42,15 @@ plant_chip "$mcp" gpiochip600 mcp mcp23017 600 16 gpiochip2
 
 ORP_GPIO_SYSFS="$sys" php "$ROOT_DIR/upgrade/tests/gpio_numbering_test.php"
 # The PHP test switches to the mcp tree itself. Re-run the script cases here.
-printf 'GPIO_OUT_HIGH="gpio498"\n' > "$tmp/only498.conf"
-set +e
-out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/only498.conf" "$setup" up 2>&1)
-rc=$?
-set -e
-[ "$rc" -ne 0 ]
-printf '%s\n' "$out" | grep -q 'GPIO pin 498 needs the MCP23017 expander'
-[ ! -s "$sys/export" ]
+printf 'GPIO_IN_LOW="gpio26"\nGPIO_OUT_HIGH="gpio498"\n' > "$tmp/only498.conf"
+out=$(ORP_GPIO_DEGRADED="$tmp/degraded-missing" ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/only498.conf" "$setup" up 2>&1)
+printf '%s\n' "$out" | grep -q '^up$'
+printf '%s\n' "$out" | grep -q 'degraded: GPIO pin 498 needs the MCP23017 expander'
+[ "$(cat "$sys/gpio538/direction")" = "in" ]
+[ ! -e "$sys/gpio498" ]
+grep -q '^GPIO 498$' "$tmp/degraded-missing"
+printf 'PTT 498\n' > "$tmp/degraded-present"
+printf 'GPIO_OUT_HIGH="gpio498"\n' > "$tmp/mcp.conf"
 printf 'GPIO_IN_LOW="gpio26"\nGPIO_OUT_HIGH="gpio18"\n' > "$tmp/bcm.conf"
 out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" up)
 printf '%s\n' "$out" | grep -q '^up$'
@@ -72,8 +73,10 @@ out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" up)
 [ "$(cat "$sys/gpio530/direction")" = "out" ]
 [ -L "$sys/gpio530" ]
 printf 'GPIO_OUT_HIGH="gpio498"\n' > "$tmp/mcp.conf"
-out=$(ORP_GPIO_SYSFS="$mcp" ORP_GPIO_CONF="$tmp/mcp.conf" "$setup" up)
+printf 'PTT 498\n' > "$tmp/degraded-present"
+out=$(ORP_GPIO_DEGRADED="$tmp/degraded-present" ORP_GPIO_SYSFS="$mcp" ORP_GPIO_CONF="$tmp/mcp.conf" "$setup" up)
 [ "$(cat "$mcp/gpio602/direction")" = "out" ]
+[ ! -e "$tmp/degraded-present" ]
 printf 'GPIO_OUT_HIGH="1234"\n' > "$tmp/dtmf.conf"
 set +e
 out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/dtmf.conf" "$setup" up 2>&1)
@@ -136,4 +139,23 @@ set -e
 [ "$rc" -ne 0 ]
 printf '%s\n' "$out" | grep -q 'outside /sys/devices'
 [ "$(cat "$tmp/canary-pin/direction")" = "untouched" ]
-echo "ok: exported gpioN symlinks into devices can be republished, and a link outside devices is refused"
+rm -rf "$sys/gpio530" "$sys/devices/gpio530"
+printf 'not-a-directory\n' > "$sys/devices/plain"
+ln -s "devices/plain" "$sys/gpio530"
+set +e
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" up 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ]
+printf '%s\n' "$out" | grep -q 'no writable direction file'
+[ "$(cat "$sys/devices/plain")" = "not-a-directory" ]
+rm -f "$sys/gpio530"
+mkdir -p "$sys/devices/gpio530"
+ln -s "devices/gpio530" "$sys/gpio530"
+set +e
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" up 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ]
+printf '%s\n' "$out" | grep -q 'no writable direction file'
+echo "ok: exported gpioN symlinks into devices can be republished, and a bad device target is refused"

@@ -59,7 +59,9 @@ $classSVXLink = new SVXLink($settings, $ports, $module);
 $classSVXLinkTCL = new SVXLink_TCL($settings);
 $classSVXLinkGPIO = new SVXLink_GPIO($gpio);
 
+$degradedRows = array();
 if ($settings['orp_Mode'] !== 'advanced') {
+	$degradedRows = GpioMap::degradedFunctions($ports, $gpio);
 	$gpioBlock = GpioMap::pttSqlBlocker($ports);
 	if (is_array($gpioBlock)) {
 		$pin = isset($gpioBlock['pin']) ? $gpioBlock['pin'] : '';
@@ -226,6 +228,20 @@ switch ($settings['orp_Mode']) {
 require_once dirname(__DIR__) . '/includes/classes/PathGuard.php';
 $identClip = '';
 $moduleIdConflict = '';
+if (!PathGuard::testFixture()) {
+	$degradedNote = '/var/lib/openrepeater/staged/gpio-degraded';
+	if (is_link($degradedNote)) {
+		$classSVXLink->markPublishFailed();
+	} elseif ($degradedRows !== array()) {
+		$body = GpioMap::degradedStateBody($degradedRows);
+		if ($body === '' || file_put_contents($degradedNote, $body) === false) {
+			$classSVXLink->markPublishFailed();
+		}
+	} elseif (is_file($degradedNote)) {
+		unlink($degradedNote);
+	}
+}
+
 if (!$classSVXLink->publishFailed() && !PathGuard::testFixture()) {
 	$publishOut = array();
 	$publishRc = 0;
@@ -300,7 +316,12 @@ if (isset($_SESSION["new_repeater_settings"])) {
 	session_destroy();
 	header('location: ../login.php');
 } else {
-	header('Location: ' . RequestGuard::safeReturnUrl(isset($_POST['return_url']) ? $_POST['return_url'] : ''));
+	$done = RequestGuard::safeReturnUrl(isset($_POST['return_url']) ? $_POST['return_url'] : '');
+	if ($degradedRows !== array()) {
+		$join = (strpos($done, '?') === false) ? '?' : '&';
+		$done .= $join . 'gpio_degraded=1';
+	}
+	header('Location: ' . $done);
 }	
 ?>
 

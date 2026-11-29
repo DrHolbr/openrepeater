@@ -185,6 +185,7 @@ echo "ok: php -l"
 
 php "$ROOT_DIR/upgrade/tests/gpio_map_layout_test.php"
 bash "$ROOT_DIR/upgrade/tests/gpio_sysfs_script_test.sh"
+php "$ROOT_DIR/upgrade/tests/gpio_degraded_test.php"
 bash "$ROOT_DIR/upgrade/tests/gpio_layout_test.sh"
 php "$ROOT_DIR/upgrade/tests/courtesy_library_path_test.php" "$ROOT_DIR"
 php "$ROOT_DIR/upgrade/tests/svxlink26_publish_test.php"

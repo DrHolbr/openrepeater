@@ -437,6 +437,120 @@ class GpioMap {
 		);
 	}
 
+	public static function degradedStateBody($rows) {
+		if (!is_array($rows) || $rows === array()) {
+			return '';
+		}
+		$lines = array();
+		foreach ($rows as $row) {
+			if (!is_array($row)) {
+				continue;
+			}
+			$fn = isset($row['function']) ? (string) $row['function'] : '';
+			$pin = isset($row['pin']) ? (string) $row['pin'] : '';
+			if (!preg_match('/^(PTT|COS|GPIO)$/', $fn) || !preg_match('/^[0-9]+$/', $pin)) {
+				continue;
+			}
+			$lines[] = $fn . ' ' . $pin;
+		}
+		if ($lines === array()) {
+			return '';
+		}
+		return implode("\n", $lines) . "\n";
+	}
+
+	public static function degradedStatePath() {
+		$override = getenv('ORP_GPIO_DEGRADED');
+		if (is_string($override) && $override !== '' && $override[0] === '/' && strpos($override, '..') === false) {
+			return $override;
+		}
+		$root = getenv('ORP_ROOT');
+		$rel = '/var/lib/openrepeater/gpio-degraded';
+		if (is_string($root) && $root !== '' && $root[0] === '/' && $root !== '/' && strpos($root, '..') === false) {
+			return rtrim($root, '/') . $rel;
+		}
+		return $rel;
+	}
+
+	public static function degradedFunctions($ports, $gpios = null, $chips = null) {
+		if (!is_array($chips)) {
+			$chips = self::scanChips();
+		}
+		$rows = array();
+		$seen = array();
+		$add = function ($fn, $pin) use (&$rows, &$seen) {
+			$key = $fn . ' ' . $pin;
+			if (isset($seen[$key])) {
+				return;
+			}
+			$seen[$key] = true;
+			$rows[] = array('function' => $fn, 'pin' => (string) $pin);
+		};
+		if (is_array($ports)) {
+			foreach ($ports as $port) {
+				if (!is_array($port)) {
+					continue;
+				}
+				$rxMode = isset($port['rxMode']) ? strtolower((string) $port['rxMode']) : '';
+				$tone = isset($port['rxTone']) ? (string) $port['rxTone'] : '';
+				if ($rxMode !== '' && $rxMode !== 'vox' && $tone === '' && isset($port['rxGPIO']) && $port['rxGPIO'] !== '') {
+					$resolved = self::resolvePublish($port['rxGPIO'], isset($port['rxGPIO_active']) ? $port['rxGPIO_active'] : 'high', $chips);
+					if ($resolved['kind'] === 'absent_expander') {
+						$add('COS', $resolved['pin']);
+					}
+				}
+				if (isset($port['txGPIO']) && $port['txGPIO'] !== '') {
+					$resolved = self::resolvePublish($port['txGPIO'], isset($port['txGPIO_active']) ? $port['txGPIO_active'] : 'high', $chips);
+					if ($resolved['kind'] === 'absent_expander') {
+						$add('PTT', $resolved['pin']);
+					}
+				}
+			}
+		}
+		if (is_array($gpios)) {
+			foreach ($gpios as $gpio) {
+				if (!is_array($gpio) || !isset($gpio['gpio_num']) || $gpio['gpio_num'] === '') {
+					continue;
+				}
+				$resolved = self::resolvePublish($gpio['gpio_num'], isset($gpio['active']) ? $gpio['active'] : 'high', $chips);
+				if ($resolved['kind'] === 'absent_expander') {
+					$add('GPIO', $resolved['pin']);
+				}
+			}
+		}
+		return $rows;
+	}
+
+	public static function degradedBannerHtml() {
+		$path = self::degradedStatePath();
+		if (!is_string($path) || $path === '' || is_link($path) || !is_file($path)) {
+			return '';
+		}
+		$body = file_get_contents($path);
+		if (!is_string($body) || $body === '') {
+			return '';
+		}
+		$functions = array();
+		$ptt = false;
+		foreach (preg_split("/\r\n|\n|\r/", $body) as $line) {
+			if (preg_match('/^(PTT|COS|GPIO) ([0-9]+)$/', trim($line), $match) !== 1) {
+				continue;
+			}
+			$functions[$match[1]] = true;
+			if ($match[1] === 'PTT') {
+				$ptt = true;
+			}
+		}
+		if ($functions === array()) {
+			return '';
+		}
+		$text = 'Pi-Repeater board (MCP23017) not found: ' . implode(', ', array_keys($functions)) . ' disabled. Reattach the board and rebuild.';
+		if ($ptt) {
+			$text .= ' svxlink cannot transmit.';
+		}
+		return '<div class="alert alert-error">' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '</div>';
+	}
+
 	public static function pttSqlBlocker($ports, $chips = null) {
 		if (!is_array($ports)) {
 			return null;
@@ -452,14 +566,14 @@ class GpioMap {
 			$tone = isset($port['rxTone']) ? (string) $port['rxTone'] : '';
 			if ($rxMode !== '' && $rxMode !== 'vox' && $tone === '' && isset($port['rxGPIO']) && $port['rxGPIO'] !== '') {
 				$resolved = self::resolvePublish($port['rxGPIO'], isset($port['rxGPIO_active']) ? $port['rxGPIO_active'] : 'high', $chips);
-				if ($resolved['kind'] === 'absent_expander' || $resolved['kind'] === 'unresolved') {
+				if ($resolved['kind'] === 'unresolved') {
 					$resolved['role'] = 'SQL';
 					return $resolved;
 				}
 			}
 			if (isset($port['txGPIO']) && $port['txGPIO'] !== '') {
 				$resolved = self::resolvePublish($port['txGPIO'], isset($port['txGPIO_active']) ? $port['txGPIO_active'] : 'high', $chips);
-				if ($resolved['kind'] === 'absent_expander' || $resolved['kind'] === 'unresolved') {
+				if ($resolved['kind'] === 'unresolved') {
 					$resolved['role'] = 'PTT';
 					return $resolved;
 				}
