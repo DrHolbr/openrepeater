@@ -30,9 +30,10 @@ mcp_ngpio=
 firmware_bases=()
 firmware_ngpios=()
 
-while IFS= read -r dir; do
-	[ -n "$dir" ] || continue
-	[ -L "$dir" ] && continue
+# /sys/class/gpio/gpiochipN are kernel symlinks into /sys/devices. sudo strips
+# ORP_GPIO_SYSFS, so $sysfs is the root-owned kernel class dir; follow them.
+for dir in "$sysfs"/gpiochip*; do
+	[ -d "$dir" ] || continue
 	label=$(tr -d '\n' < "$dir/label" 2>/dev/null || true)
 	base=$(tr -d '\n' < "$dir/base" 2>/dev/null || true)
 	ngpio=$(tr -d '\n' < "$dir/ngpio" 2>/dev/null || true)
@@ -48,7 +49,7 @@ while IFS= read -r dir; do
 		firmware_bases+=("$base")
 		firmware_ngpios+=("$ngpio")
 	fi
-done < <(find -P "$sysfs" -mindepth 1 -maxdepth 1 -type d -name 'gpiochip*' | sort)
+done
 
 in_span() {
 	local n=$1 base=$2 ngpio=$3
@@ -74,7 +75,11 @@ map_pin() {
 		echo "refused: ${1} is not a GPIO id" >&2
 		return 1
 	fi
-	n=$raw
+	if [ "${#raw}" -gt 6 ]; then
+		echo "refused: ${1} is not a GPIO id" >&2
+		return 1
+	fi
+	n=$((10#$raw))
 	# BCM 0-27 on the SoC gpiochip, including the same lines already written
 	# as sysfs ids. Firmware gpiochip1 and the rest of a 54-line SoC are not
 	# header pins.
@@ -120,6 +125,11 @@ apply_one() {
 	local token=$1 direction=$2 id
 	[ -n "$token" ] || return 0
 	id=$(map_pin "$token") || return 1
+	# The chip entry may be a symlink. The exported gpioN directory must not be.
+	if [ -L "$sysfs/gpio$id" ] || [ -L "$sysfs/gpio$id/direction" ]; then
+		echo "refused: gpio${id} export path is a symbolic link" >&2
+		return 1
+	fi
 	if [ "$action" = down ]; then
 		if [ -e "$sysfs/unexport" ]; then
 			printf '%s' "$id" > "$sysfs/unexport"

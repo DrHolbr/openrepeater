@@ -13,31 +13,32 @@ sys="$tmp/sys"
 mcp="$tmp/sys-mcp"
 setup="$ROOT_DIR/install/scripts/svxlink_gpio_setup"
 
+plant_chip() {
+	local class=$1 name=$2 devdir=$3 label=$4 base=$5 ngpio=$6 devname=$7
+	mkdir -p "$class/devices/$devdir"
+	printf '%s\n' "$label" > "$class/devices/$devdir/label"
+	printf '%s\n' "$base" > "$class/devices/$devdir/base"
+	printf '%s\n' "$ngpio" > "$class/devices/$devdir/ngpio"
+	printf '%s\n' "$devname" > "$class/devices/$devdir/devname"
+	ln -s "devices/$devdir" "$class/$name"
+}
+
 plant_soc() {
 	local root=$1
-	mkdir -p "$root/gpiochip512" "$root/gpiochip566"
-	printf 'pinctrl-bcm2835\n' > "$root/gpiochip512/label"
-	printf '512\n' > "$root/gpiochip512/base"
-	printf '54\n' > "$root/gpiochip512/ngpio"
-	printf 'gpiochip0\n' > "$root/gpiochip512/devname"
-	printf 'raspberrypi-exp-gpio\n' > "$root/gpiochip566/label"
-	printf '566\n' > "$root/gpiochip566/base"
-	printf '8\n' > "$root/gpiochip566/ngpio"
-	printf 'gpiochip1\n' > "$root/gpiochip566/devname"
+	plant_chip "$root" gpiochip512 soc pinctrl-bcm2835 512 54 gpiochip0
+	plant_chip "$root" gpiochip566 firmware raspberrypi-exp-gpio 566 8 gpiochip1
 	: > "$root/export"
 	: > "$root/unexport"
 }
 
 plant_soc "$sys"
-mkdir -p "$mcp/gpiochip512" "$mcp/gpiochip566" "$mcp/gpiochip600"
-cp -a "$sys/gpiochip512" "$sys/gpiochip566" "$mcp/"
-mkdir -p "$mcp/gpiochip600"
-printf 'mcp23017\n' > "$mcp/gpiochip600/label"
-printf '600\n' > "$mcp/gpiochip600/base"
-printf '16\n' > "$mcp/gpiochip600/ngpio"
-printf 'gpiochip2\n' > "$mcp/gpiochip600/devname"
+plant_chip "$mcp" gpiochip512 soc pinctrl-bcm2835 512 54 gpiochip0
+plant_chip "$mcp" gpiochip566 firmware raspberrypi-exp-gpio 566 8 gpiochip1
+plant_chip "$mcp" gpiochip600 mcp mcp23017 600 16 gpiochip2
 : > "$mcp/export"
 : > "$mcp/unexport"
+[ -L "$sys/gpiochip512" ]
+[ -L "$mcp/gpiochip600" ]
 
 ORP_GPIO_SYSFS="$sys" php "$ROOT_DIR/upgrade/tests/gpio_numbering_test.php"
 # The PHP test switches to the mcp tree itself. Re-run the script cases here.
@@ -105,4 +106,20 @@ set -e
 [ ! -s "$sys/export" ]
 [ ! -e "$sys/gpio18" ]
 [ ! -e "$sys/gpio530" ]
-echo "ok: the exporter uses base 512, refuses firmware and extra lines, and does not glob tokens"
+printf 'GPIO_OUT_HIGH="gpio08"\nGPIO_OUT_LOW="gpio010"\n' > "$tmp/decimal.conf"
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/decimal.conf" "$setup" up)
+[ "$(cat "$sys/gpio520/direction")" = "out" ]
+[ "$(cat "$sys/gpio522/direction")" = "out" ]
+[ ! -e "$sys/gpio512" ]
+rm -rf "$sys/gpio522"
+mkdir -p "$tmp/canary-pin"
+printf 'untouched\n' > "$tmp/canary-pin/direction"
+ln -s "$tmp/canary-pin" "$sys/gpio522"
+set +e
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/decimal.conf" "$setup" up 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ]
+printf '%s\n' "$out" | grep -q 'symbolic link'
+[ "$(cat "$tmp/canary-pin/direction")" = "untouched" ]
+echo "ok: the exporter follows gpiochip symlinks, parses pins in base 10, and refuses a symlinked gpioN"

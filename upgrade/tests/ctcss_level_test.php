@@ -30,6 +30,7 @@ $expect = array(
 	'-6' => '-20',
 	'-10' => '-20',
 	'-20' => '-20',
+	'-20.0001' => '-20.1',
 	'-20.5' => '-20.5',
 	'-24' => '-24',
 	'-40' => '-40',
@@ -55,5 +56,13 @@ foreach (array(NAN, INF, -INF) as $special) {
 	if ($got !== '-24' || (float)$got > -20) {
 		fail('non-finite CTCSS published ' . var_export($got, true));
 	}
+}
+$ajax = file_get_contents($root . '/functions/ajax_db_update.php');
+$pattern = '/^-(2[0-9]|[3-9][0-9])(\.[0-9])?\z/';
+if (strpos($ajax, $pattern) === false) {
+	fail('ajax txCtcssLevel check does not reject a trailing newline');
+}
+if (preg_match($pattern, "-24\n") === 1 || preg_match($pattern, "-24") !== 1) {
+	fail('CTCSS ajax pattern accepted a trailing newline or rejected -24');
 }
 echo "ok: CTCSS levels stay at or quieter than -20 dBFS\n";

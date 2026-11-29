@@ -48,5 +48,28 @@ if [ "$sum1" != "$sum2" ]; then
 	exit 1
 fi
 
+jdb=$tmp/journal.db
+cp "$db" "$jdb"
+chmod u+w "$jdb"
+jsum=$(sha256sum "$jdb" | awk '{print $1}')
+printf 'secret\n' > "$tmp/journal-canary"
+ln -s "$tmp/journal-canary" "${jdb}-journal"
+set +e
+migrate_station_version "$jdb" >"$tmp/journal.out" 2>"$tmp/journal.err"
+jrc=$?
+set -e
+[ "$jrc" -ne 0 ]
+grep -q 'symbolic link' "$tmp/journal.err"
+[ "$(cat "$tmp/journal-canary")" = "secret" ]
+[ "$(sha256sum "$jdb" | awk '{print $1}')" = "$jsum" ]
+
+mdb=$tmp/notable.db
+cp "$ROOT_DIR/install/sql/openrepeater.db" "$mdb"
+chmod u+w "$mdb"
+sqlite3 "$mdb" "DROP TABLE version_info; UPDATE settings SET value='KEEP2' WHERE keyID='callSign';"
+migrate_station_version "$mdb"
+[ "$(sqlite3 "$mdb" 'SELECT version_num FROM version_info;')" = "2.2.0" ]
+[ "$(sqlite3 "$mdb" "SELECT value FROM settings WHERE keyID='callSign';")" = "KEEP2" ]
+
 php -d phar.readonly=0 "$ROOT_DIR/upgrade/tests/version_bump_test.php" "$ROOT_DIR" "$tmp/restore"
 echo "ok: version_num is 2.2.0 and a 2.1.3 backup still restores"

@@ -66,5 +66,34 @@ check "$tmp/binary.conf" ModuleEchoLink.conf fail
 
 check "$tmp/missing.conf" ModuleEchoLink.conf fail
 
-ORP_TEST_TMPDIR="$tmp" php "$ROOT_DIR/upgrade/tests/module_conf_write_test.php" "$ROOT_DIR" "$tmp"
+# A line longer than 4096 is split by svxlink's 16384-byte fgets and the tail
+# would be parsed as a new directive. The cap is 4096.
+{
+	printf '[ModuleEchoLink]\nNAME='
+	python3 -c 'import sys; sys.stdout.write("A"*4090)'
+	printf '[RepeaterLogic]\nEVENT_HANDLER=/tmp/x\n'
+} > "$tmp/overlong.conf"
+check "$tmp/overlong.conf" ModuleEchoLink.conf fail
+
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink];exec evil' > "$tmp/name-tcl.conf"
+check "$tmp/name-tcl.conf" ModuleEchoLink.conf fail
+printf '%s\n' '[ModuleEchoLink]' 'NAME=Echo`id`' > "$tmp/name-tick.conf"
+check "$tmp/name-tick.conf" ModuleEchoLink.conf fail
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'TIMEOUT=1;exec id' > "$tmp/timeout-tcl.conf"
+check "$tmp/timeout-tcl.conf" ModuleEchoLink.conf fail
+
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=../evil' > "$tmp/plugin-bad.conf"
+check "$tmp/plugin-bad.conf" ModuleEchoLink.conf fail
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=MissingMod' > "$tmp/plugin-missing.conf"
+check "$tmp/plugin-missing.conf" ModuleEchoLink.conf fail
+moddir=$tmp/modules
+mkdir -p "$moddir"
+printf 'so\n' > "$moddir/ModuleEchoLink.so"
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=EchoLink' > "$tmp/plugin-ok.conf"
+ORP_SVXLINK_MODULE_DIR="$moddir" check "$tmp/plugin-ok.conf" ModuleEchoLink.conf pass
+ln -s /tmp/not-a-module "$moddir/ModuleOther.so"
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=Other' > "$tmp/plugin-link.conf"
+ORP_SVXLINK_MODULE_DIR="$moddir" check "$tmp/plugin-link.conf" ModuleEchoLink.conf fail
+
+ORP_TEST_TMPDIR="$tmp" ORP_SVXLINK_MODULE_DIR="$moddir" php "$ROOT_DIR/upgrade/tests/module_conf_write_test.php" "$ROOT_DIR" "$tmp"
 echo "ok: module configs are one section and injected directives are refused"

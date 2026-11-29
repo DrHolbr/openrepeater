@@ -1535,13 +1535,51 @@ function armed_wiring_installed() {
 module_conf_one_section() { # root copy, staged basename
 	local want="[${2%.conf}]"
 	python3 - "$1" "$want" <<'PY'
-import re, sys
+import os, re, sys
 path, want = sys.argv[1], sys.argv[2]
 sections = 0
 try:
-    lines = open(path, encoding="utf-8").read().splitlines()
+    raw = open(path, "rb").read()
+    lines = raw.decode("utf-8").splitlines()
 except (OSError, UnicodeDecodeError):
     sys.exit(1)
+# svxlink reads with fgets(char[16384]); a longer line is split and its tail
+# parses as a new line. No line may come near that.
+if any(len(part) > 4096 for part in raw.split(b"\n")):
+    sys.exit(1)
+data_keys = {
+    "DESCRIPTION", "LOCATION", "PASSWORD", "PROXY_PASSWORD",
+    "SERVERS", "SYSOPNAME", "CALLSIGN", "PROXY_SERVER",
+    }
+tcl_meta = re.compile(r'[\[\]$;\\"{}`]')
+def plugin_so(name):
+    names = ("Module" + name + ".so", name + ".so")
+    roots = []
+    env = os.environ.get("ORP_SVXLINK_MODULE_DIR", "")
+    if env:
+        roots.append(env)
+    prefix = os.environ.get("ORP_ROOT", "")
+    for rel in (
+        "/usr/local/lib/aarch64-linux-gnu/svxlink",
+        "/usr/local/lib/arm-linux-gnueabihf/svxlink",
+        "/usr/local/lib/x86_64-linux-gnu/svxlink",
+        "/usr/lib/aarch64-linux-gnu/svxlink",
+        "/usr/lib/arm-linux-gnueabihf/svxlink",
+        "/usr/lib/x86_64-linux-gnu/svxlink",
+        "/usr/local/lib/svxlink/modules",
+        "/usr/lib/svxlink/modules",
+    ):
+        roots.append(prefix + rel)
+    for root in roots:
+        if not root or os.path.islink(root):
+            continue
+        for filename in names:
+            candidate = os.path.join(root, filename)
+            if os.path.islink(candidate):
+                continue
+            if os.path.isfile(candidate):
+                return True
+    return False
 for line in lines:
     s = line.strip()
     if not s or s.startswith("#"):
@@ -1554,6 +1592,14 @@ for line in lines:
     if sections != 1 or not re.match(r"^[A-Z0-9_]+=", s):
         sys.exit(1)
     if re.match(r"^(EVENT_HANDLER|MODULE_PATH|CFG_DIR|LOGIC_CORE_PATH)=", s):
+        sys.exit(1)
+    key, _, val = s.partition("=")
+    # NAME is pasted into Tcl (namespace eval) and PLUGIN_NAME into dlopen().
+    if key in ("NAME", "PLUGIN_NAME") and not re.match(r"^[A-Za-z0-9_]+$", val):
+        sys.exit(1)
+    if key == "PLUGIN_NAME" and not plugin_so(val):
+        sys.exit(1)
+    if key not in data_keys and tcl_meta.search(val):
         sys.exit(1)
 sys.exit(0 if sections == 1 else 1)
 PY

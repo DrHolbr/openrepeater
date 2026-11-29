@@ -70,6 +70,32 @@ $badKey = new SVXLink(array(), array(), array());
 if ($badKey->build_ini(array('ModuleEchoLink' => array("PASS\nWORD" => 'x'))) !== false) {
 	fail('a module option name containing a newline was accepted');
 }
+$long = new SVXLink(array(), array(), array());
+$longValue = str_repeat('A', 5000);
+if ($long->build_ini(array('ModuleEchoLink' => array('NAME' => 'EchoLink', 'TIMEOUT' => $longValue))) !== false) {
+	fail('a line longer than 4096 bytes was built');
+}
+$tclName = new SVXLink(array(), array(), array());
+if ($tclName->build_ini(array('ModuleEchoLink' => array('NAME' => 'Echo];exec evil'))) !== false) {
+	fail('a Tcl metacharacter in NAME was built');
+}
+$tick = new SVXLink(array(), array(), array());
+if ($tick->build_ini(array('ModuleEchoLink' => array('NAME' => 'EchoLink', 'TIMEOUT' => '1`id`'))) !== false) {
+	fail('a backtick in a Tcl-bound value was built');
+}
+$pluginDir = getenv('ORP_SVXLINK_MODULE_DIR');
+if (!is_string($pluginDir) || $pluginDir === '') {
+	fail('ORP_SVXLINK_MODULE_DIR is unset');
+}
+$plugin = new SVXLink(array(), array(), array());
+if ($plugin->build_ini(array('ModuleEchoLink' => array('NAME' => 'EchoLink', 'PLUGIN_NAME' => 'MissingMod'))) !== false) {
+	fail('PLUGIN_NAME without a module library was built');
+}
+$pluginOk = new SVXLink(array(), array(), array());
+$built = $pluginOk->build_ini(array('ModuleEchoLink' => array('NAME' => 'EchoLink', 'PLUGIN_NAME' => 'EchoLink')));
+if (!is_string($built) || strpos($built, 'PLUGIN_NAME=EchoLink') === false) {
+	fail('a real PLUGIN_NAME library was refused');
+}
 if (isset($evil)) {
 	// The bad filename is not a destination the writer accepts.
 }

@@ -156,6 +156,29 @@ class SVXLink {
 		return '/usr/local';
 	}
 
+	public static function modulePluginSo($name) {
+		if (!is_string($name) || preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+			return false;
+		}
+		$files = array('Module'.$name.'.so', $name.'.so');
+		$dirs = array();
+		$env = getenv('ORP_SVXLINK_MODULE_DIR');
+		if (is_string($env) && $env !== '' && $env[0] === '/' && !is_link($env) && is_dir($env)) {
+			$dirs[] = $env;
+		}
+		$dirs[] = self::modulePath(self::svxlinkPrefix());
+		foreach ($dirs as $dir) {
+			foreach ($files as $file) {
+				$path = rtrim($dir, '/') . '/' . $file;
+				if (is_link($path) || !is_file($path)) {
+					continue;
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public static function modulePath($prefix) {
 		$candidates = array(
 			$prefix . '/lib/aarch64-linux-gnu/svxlink',
@@ -447,6 +470,7 @@ class SVXLink {
 			}
 			if ($section_count > 1) { $ini_return .= $section_separator . "\n\n";}
 		    $ini_return .= "[" . $ini_section . "]\n";
+			$moduleSection = strncmp($ini_section, 'Module', 6) === 0;
 			foreach($ini_section_array as $key => $value) {
 				$key = (string)$key;
 				if (preg_match('/[\r\n\[\]=]/', $key)) {
@@ -465,7 +489,29 @@ class SVXLink {
 					$this->publishFailed = true;
 					return false;
 				}
-				$ini_return .= $key . "=" . $value . "\n";
+				if ($moduleSection && ($key === 'NAME' || $key === 'PLUGIN_NAME') && preg_match('/^[A-Za-z0-9_]+$/', $value) !== 1) {
+					$this->moduleConflict = 'module '.$key.' is not a plain token';
+					$this->publishFailed = true;
+					return false;
+				}
+				if ($moduleSection && $key === 'PLUGIN_NAME' && !self::modulePluginSo($value)) {
+					$this->moduleConflict = 'module PLUGIN_NAME does not name a module library';
+					$this->publishFailed = true;
+					return false;
+				}
+				$dataKeys = array('DESCRIPTION', 'LOCATION', 'PASSWORD', 'PROXY_PASSWORD', 'SERVERS', 'SYSOPNAME', 'CALLSIGN', 'PROXY_SERVER');
+				if ($moduleSection && !in_array($key, $dataKeys, true) && preg_match('/[\[\]$;\\\\"{}\x60]/', $value)) {
+					$this->moduleConflict = 'module option value is not safe for Tcl';
+					$this->publishFailed = true;
+					return false;
+				}
+				$line = $key . "=" . $value;
+				if (strlen($line) > 4096) {
+					$this->moduleConflict = 'module option line is longer than 4096 bytes';
+					$this->publishFailed = true;
+					return false;
+				}
+				$ini_return .= $line . "\n";
 			}
 		    $ini_return .= "\n";
 		}
@@ -561,6 +607,8 @@ class SVXLink {
 			$level = -20.0;
 		}
 		// No floor: clamping a quieter stored level up would make it hotter.
+		// Round toward quieter only.
+		$level = floor($level * 10) / 10;
 		if ((int)$level == $level) {
 			return (string)(int)$level;
 		}

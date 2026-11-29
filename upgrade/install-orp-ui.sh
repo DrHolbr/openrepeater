@@ -436,15 +436,15 @@ seed_stock_courtesy_tones() {
 		[ -n "$srcfile" ] || continue
 		name=$(basename -- "$srcfile")
 		if [[ ! "$name" =~ ^[A-Za-z0-9._()-]+\.wav$ ]]; then
-			echo "refused: stock courtesy name ${name}" >&2
-			exit 6
+			echo "skipped stock courtesy clip ${name}: the name is not a plain WAV" >&2
+			continue
 		fi
 		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
 			continue
 		fi
 		if ! copy_clip_in "$srcfile" "$dest/$name" 0; then
-			echo "refused: stock courtesy clip ${name} was not written" >&2
-			exit 6
+			echo "skipped stock courtesy clip ${name}: the clip was not written" >&2
+			continue
 		fi
 		if [ "$(id -u)" -ne 0 ]; then
 			bench_chmod 644 "$dest/$name"
@@ -569,15 +569,15 @@ seed_stock_identification() {
 		[ -n "$srcfile" ] || continue
 		name=$(basename -- "$srcfile")
 		if [[ ! "$name" =~ ^[A-Za-z0-9._()-]+\.wav$ ]]; then
-			echo "refused: stock identification name ${name}" >&2
-			exit 6
+			echo "skipped stock identification clip ${name}: the name is not a plain WAV" >&2
+			continue
 		fi
 		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
 			continue
 		fi
 		if ! copy_clip_in "$srcfile" "$dest/$name" 0; then
-			echo "refused: stock identification clip ${name} was not written" >&2
-			exit 6
+			echo "skipped stock identification clip ${name}: the clip was not written" >&2
+			continue
 		fi
 		if [ "$(id -u)" -ne 0 ]; then
 			bench_chmod 644 "$dest/$name"
@@ -846,8 +846,23 @@ bench_chmod 660 "$db_file"
 bench_chown "root:${web_group}" "$db_file"
 # version_num only. A second run that already reads 2.2.0 does not rewrite the file.
 migrate_station_version() {
-	local db=$1 current count
+	local db=$1 current count extra
 	[ -f "$db" ] && [ ! -L "$db" ] || return 0
+	for extra in "${db}-journal" "${db}-wal" "${db}-shm"; do
+		if [ -L "$extra" ]; then
+			echo "refused: ${extra} is a symbolic link. The database was not changed." >&2
+			return 1
+		fi
+	done
+	count=$(sqlite3 -batch "$db" "SELECT count(*) FROM sqlite_master WHERE type='table' AND name='version_info';" 2>/dev/null || true)
+	if [ "$count" != "1" ]; then
+		if ! sqlite3 -batch "$db" "CREATE TABLE IF NOT EXISTS version_info (version_num TEXT);"; then
+			echo "refused: version_info was not created. The database was not changed." >&2
+			return 1
+		fi
+		sqlite3 -batch "$db" "INSERT INTO version_info (version_num) VALUES ('2.2.0');"
+		return 0
+	fi
 	current=$(sqlite3 -batch "$db" "SELECT ifnull(version_num,'') FROM version_info LIMIT 1;" 2>/dev/null || true)
 	if [ "$current" = "2.2.0" ]; then
 		return 0
