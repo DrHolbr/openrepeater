@@ -330,9 +330,10 @@ class GpioMap {
 			return $chips;
 		}
 		foreach ($dirs as $dir) {
-			// gpiochipN is a symlink into the device tree on a real Pi.
-			// Read the label and base through it. A symlink for label or
-			// base itself is still refused by readChipFile.
+			// gpiochipN is a symlink into the device tree on a real Pi, and an
+			// exported gpioN is too. This scan only reads the chip. The
+			// directory symlink is followed; a symlink for label, base, or
+			// devname itself is still refused by readChipFile.
 			if (is_link($dir) && realpath($dir) === false) {
 				continue;
 			}

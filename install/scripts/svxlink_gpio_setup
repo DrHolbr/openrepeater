@@ -122,12 +122,22 @@ conf_value() {
 }
 
 apply_one() {
-	local token=$1 direction=$2 id
+	local token=$1 direction=$2 id real
 	[ -n "$token" ] || return 0
 	id=$(map_pin "$token") || return 1
-	# The chip entry may be a symlink. The exported gpioN directory must not be.
-	if [ -L "$sysfs/gpio$id" ] || [ -L "$sysfs/gpio$id/direction" ]; then
-		echo "refused: gpio${id} export path is a symbolic link" >&2
+	# The chip entry may be a symlink. An exported /sys/class/gpio/gpioN is
+	# itself a kernel symlink into /sys/devices. Follow it only into the
+	# device tree. A symlinked direction file is still refused.
+	if [ -L "$sysfs/gpio$id" ]; then
+		real=$(readlink -f -- "$sysfs/gpio$id" || true)
+		case "$real" in
+			/sys/devices/*) ;;
+			"$(readlink -f -- "$sysfs")"/devices/*) [ "$sysfs" != /sys/class/gpio ] || { echo "refused: gpio${id} export path is a symbolic link outside /sys/devices" >&2; return 1; } ;;
+			*) echo "refused: gpio${id} export path is a symbolic link outside /sys/devices" >&2; return 1 ;;
+		esac
+	fi
+	if [ -L "$sysfs/gpio$id/direction" ]; then
+		echo "refused: gpio${id} direction is a symbolic link" >&2
 		return 1
 	fi
 	if [ "$action" = down ]; then
@@ -139,8 +149,11 @@ apply_one() {
 	if [ -e "$sysfs/export" ]; then
 		printf '%s' "$id" > "$sysfs/export"
 	fi
-	if [ ! -d "$sysfs/gpio$id" ] && [ "$sysfs" != /sys/class/gpio ]; then
-		mkdir -p "$sysfs/gpio$id"
+	# A test sysfs has no kernel to create the exported pin. Model the real
+	# layout: gpioN is a symlink into the devices tree, not a plain directory.
+	if [ ! -e "$sysfs/gpio$id" ] && [ ! -L "$sysfs/gpio$id" ] && [ "$sysfs" != /sys/class/gpio ]; then
+		mkdir -p "$sysfs/devices/gpio$id"
+		ln -s "devices/gpio$id" "$sysfs/gpio$id"
 	fi
 	if [ -d "$sysfs/gpio$id" ]; then
 		printf '%s' "$direction" > "$sysfs/gpio$id/direction"

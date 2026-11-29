@@ -53,10 +53,24 @@ printf '%s\n' "$out" | grep -q 'GPIO pin 498 needs the MCP23017 expander'
 printf 'GPIO_IN_LOW="gpio26"\nGPIO_OUT_HIGH="gpio18"\n' > "$tmp/bcm.conf"
 out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" up)
 printf '%s\n' "$out" | grep -q '^up$'
+[ -L "$sys/gpio538" ]
+[ -L "$sys/gpio530" ]
+case "$(readlink -f -- "$sys/gpio538")" in
+	"$sys/devices/"*) ;;
+	*) echo "FAIL: exported gpio538 is not a devices symlink" >&2; exit 1 ;;
+esac
 [ "$(cat "$sys/gpio538/direction")" = "in" ]
 [ "$(cat "$sys/gpio530/direction")" = "out" ]
 [ ! -e "$sys/gpio26" ]
 [ ! -e "$sys/gpio18" ]
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" down)
+printf '%s\n' "$out" | grep -q '^down$'
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" up)
+printf '%s\n' "$out" | grep -q '^up$'
+printf 'stale\n' > "$sys/gpio530/direction"
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/bcm.conf" "$setup" up)
+[ "$(cat "$sys/gpio530/direction")" = "out" ]
+[ -L "$sys/gpio530" ]
 printf 'GPIO_OUT_HIGH="gpio498"\n' > "$tmp/mcp.conf"
 out=$(ORP_GPIO_SYSFS="$mcp" ORP_GPIO_CONF="$tmp/mcp.conf" "$setup" up)
 [ "$(cat "$mcp/gpio602/direction")" = "out" ]
@@ -120,6 +134,6 @@ out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/decimal.conf" "$setup" up 2>&1)
 rc=$?
 set -e
 [ "$rc" -ne 0 ]
-printf '%s\n' "$out" | grep -q 'symbolic link'
+printf '%s\n' "$out" | grep -q 'outside /sys/devices'
 [ "$(cat "$tmp/canary-pin/direction")" = "untouched" ]
-echo "ok: the exporter follows gpiochip symlinks, parses pins in base 10, and refuses a symlinked gpioN"
+echo "ok: exported gpioN symlinks into devices can be republished, and a link outside devices is refused"
