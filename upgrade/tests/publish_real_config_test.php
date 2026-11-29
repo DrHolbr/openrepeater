@@ -1,14 +1,7 @@
 <?php
-// A rebuild writes the stored GPIO and PTT into separate live files.
+// www-data writes the rebuild into the staged directory. It does not open
+// /etc/svxlink. Root installs that tree with orp_helper config publish.
 $root = $argv[1];
-$tmp = getenv('ORP_TEST_TMPDIR');
-if (!is_string($tmp) || $tmp === '') {
-	fwrite(STDERR, "FAIL: ORP_TEST_TMPDIR is unset\n");
-	exit(1);
-}
-$fixture = rtrim($tmp, '/') . '/orp-publish-' . getmypid();
-putenv('ORP_BENCH_TEST_HARNESS=1');
-putenv('ORP_ROOT=' . $fixture);
 $_SERVER['DOCUMENT_ROOT'] = $root;
 require $root . '/includes/classes/PathGuard.php';
 require $root . '/includes/classes/SVXLink.php';
@@ -17,6 +10,19 @@ require $root . '/includes/classes/SVXLink_GPIO.php';
 function fail($msg) {
 	fwrite(STDERR, "FAIL: {$msg}\n");
 	exit(1);
+}
+
+$www = posix_getpwnam('www-data');
+if (!is_array($www) || posix_geteuid() !== (int)$www['uid']) {
+	fail('writer uid is not www-data');
+}
+$staged = '/var/lib/openrepeater/staged';
+$info = stat($staged);
+if ($info === false || ($info['mode'] & 07777) !== 01770 || (int)$info['uid'] !== 0 || (int)$info['gid'] !== (int)$www['gid']) {
+	fail('staged dir is not root:www-data mode 1770');
+}
+if (getenv('ORP_BENCH_TEST_HARNESS') === '1' || getenv('ORP_ROOT')) {
+	fail('this writer uses the production destination, not a test-user fixture');
 }
 
 $settings = array(
@@ -60,13 +66,19 @@ $gpioBuilder = new SVXLink_GPIO(array(
 	array('gpio_num' => '18', 'direction' => 'out', 'active' => 'high'),
 ));
 $gpioTextIn = $gpioBuilder->build_gpio_config();
-$conf = $fixture . '/etc/svxlink/svxlink.conf';
-$gpio = $fixture . '/etc/svxlink/gpio.conf';
+$conf = $staged . '/svxlink.conf';
+$gpio = $staged . '/gpio.conf';
 if ($svx->write_config($config, 'svxlink.conf', 'ini') !== true) {
 	fail('svxlink.conf was not written');
 }
 if ($svx->write_config($gpioTextIn, 'gpio.conf', 'text') !== true) {
 	fail('gpio.conf was not written');
+}
+$confOwner = stat($conf);
+$gpioOwner = stat($gpio);
+if ($confOwner === false || $gpioOwner === false
+	|| (int)$confOwner['uid'] !== (int)$www['uid'] || (int)$gpioOwner['uid'] !== (int)$www['uid']) {
+	fail('staged files are not owned by www-data');
 }
 $confText = file_get_contents($conf);
 $gpioText = file_get_contents($gpio);
@@ -97,5 +109,4 @@ foreach (array('GPIO_OUT_HIGH', 'GPIO_OUT_LOW', 'GPIO_IN_HIGH', 'GPIO_IN_LOW', '
 if (strpos($gpioText, 'GPIO_OUT_HIGH="gpio18"') === false) {
 	fail('gpio.conf did not keep the stored output');
 }
-echo "ok: publish writes stored PTT and GPIO to separate files\n";
-echo "ok: svxlink.conf has GLOBAL, LOGICS, and the repeater logic section\n";
+echo "ok: www-data staged svxlink.conf and gpio.conf as separate files\n";

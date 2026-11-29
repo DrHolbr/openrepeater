@@ -271,6 +271,51 @@ then
 else
 	bad "remotetrx or svxreflector unit was not installed disabled"
 fi
+printf 'operator-edit\n' > "$rtx_unit"
+rm -f "$ref_unit"
+set +e
+ORP_INSTALL_OFFLINE=1 ORP_ROOT="$good" ORP_SYSTEMCTL="$bin/systemctl" ORP_SYSTEMCTL_LOG="$log" \
+	ORP_BOOTSTRAP_ACTIVE=0 ORP_PHP_FPM_SOCK=/run/php/php8.4-fpm.sock \
+	"$INSTALL" >"$tmp/reunit.out" 2>"$tmp/reunit.err"
+reunit_rc=$?
+set -e
+if [ "$reunit_rc" -eq 0 ] && [ "$(cat "$rtx_unit")" = "operator-edit" ] \
+	&& grep -q 'kept existing remotetrx.service' "$tmp/reunit.out" \
+	&& [ -f "$ref_unit" ] && [ ! -L "$ref_unit" ] \
+	&& cmp -s <("$HELPER" native reflector-unit) "$ref_unit"
+then
+	ok "reinstall keeps a different remotetrx unit and installs a missing svxreflector unit"
+else
+	bad "reinstall rewrote remotetrx or skipped svxreflector"
+	cat "$tmp/reunit.err" >&2 || true
+fi
+staged="$good/var/lib/openrepeater/staged"
+if [ -d "$staged" ] && [ ! -L "$staged" ] && [ "$(stat -c %a "$staged")" = "1770" ]; then
+	ok "staged directory is mode 1770"
+else
+	bad "staged directory was not created mode 1770"
+fi
+probe="$good/var/lib/orp-chown-probe"
+mkdir -m 755 "$probe"
+set +e
+sudo -n env -u ORP_BENCH_TEST_HARNESS ORP_ROOT="$good" ORP_INSTALL_OFFLINE=0 \
+	bash -c 'set -euo pipefail; . "$1"; bench_chown not-a-host-user:not-a-host-group "$2"' \
+	bash "$ROOT_DIR/upgrade/lib/bench-target.sh" "$probe"
+no_harness=$?
+set -e
+if [ "$no_harness" -ne 0 ] && [ "$(stat -c %u "$probe")" = "$(id -u)" ]; then
+	ok "unknown account is refused when the harness is off"
+else
+	bad "unknown account was accepted without the harness"
+fi
+sudo -n env ORP_BENCH_TEST_HARNESS=1 ORP_ROOT="$good" ORP_INSTALL_OFFLINE=0 \
+	bash -c 'set -euo pipefail; . "$1"; bench_chown not-a-host-user:not-a-host-group "$2"' \
+	bash "$ROOT_DIR/upgrade/lib/bench-target.sh" "$probe"
+if [ "$(stat -c %u "$probe")" = "0" ] && [ "$(stat -c %g "$probe")" = "0" ]; then
+	ok "a missing account does not abort a harness chown"
+else
+	bad "harness chown aborted when the account was missing"
+fi
 if grep -q '^daemon-reload$' "$log" && ! grep -E -q 'unmask|start svxlink|enable svxlink' "$log"; then
 	ok "installer reloaded systemd and did not unmask or start svxlink"
 else

@@ -5,6 +5,8 @@
 # services, does not clear their masks, and does not modify the bootstrap tree.
 # The bench marker is written before any web files and is left in place on failure.
 set -euo pipefail
+# Files created before an explicit mode are 0755/0644, including under umask 0002.
+umask 022
 
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 REPO_ROOT=$(cd "$SCRIPT_DIR/.." && pwd)
@@ -593,7 +595,22 @@ write_disabled_unit() {
 	fi
 	body=$(mktemp)
 	env ORP_ROOT="$ROOT" "$(p /usr/sbin/orp_helper)" native "$generator" > "$body"
-	bench_place_file "$body" "$dest"
+	# A different unit is an operator edit. Install only when the file is absent
+	# or already the same bytes.
+	if [ -e "$dest" ]; then
+		if [ ! -f "$dest" ]; then
+			echo "refused: ${dest} is not a regular file" >&2
+			rm -f "$body"
+			exit 6
+		fi
+		if ! cmp -s "$body" "$dest"; then
+			echo "kept existing ${name}"
+			rm -f "$body"
+			return 0
+		fi
+	else
+		bench_place_file "$body" "$dest"
+	fi
 	rm -f "$body"
 	bench_chmod 644 "$dest"
 	bench_chown root:root "$dest"
@@ -629,6 +646,17 @@ bench_chown "root:${web_group}" "$db_file"
 # Sticky and group-writable only after the database inode is root-owned.
 # www-data can create SQLite journals and cannot replace that inode.
 bench_chmod 1770 "$(p /var/lib/openrepeater/db)"
+# www-data writes the rebuild here. Root installs it with config publish.
+staged=$(p /var/lib/openrepeater/staged)
+if [ -L "$staged" ]; then
+	echo "refused: ${staged} is a symbolic link" >&2
+	exit 6
+fi
+if [ ! -d "$staged" ]; then
+	bench_anchor_dir "$staged"
+fi
+bench_chmod 1770 "$staged"
+bench_chown "root:${web_group}" "$staged"
 
 bench_chmod 755 "$(p /etc/openrepeater)"
 bench_chown root:root "$(p /etc/openrepeater)"

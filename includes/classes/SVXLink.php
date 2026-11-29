@@ -428,6 +428,12 @@ class SVXLink {
 		if (!is_string($filename) || $filename === '' || basename($filename) !== $filename) {
 			return null;
 		}
+		// www-data cannot write root-owned /etc/svxlink. The rebuild lands in
+		// the staged directory and orp_helper config publish installs it.
+		if (!PathGuard::testFixture()
+			&& preg_match('/^(svxlink\.conf|gpio\.conf|Logic\.tcl|Module[A-Za-z0-9_]+\.conf|ORP_(Repeater|Simplex)Logic_Port[0-9]+\.tcl)$/', $filename) === 1) {
+			return '/var/lib/openrepeater/staged/' . $filename;
+		}
 		$prefix = self::svxlinkPrefix();
 		if ($filename === 'svxlink.conf' || $filename === 'gpio.conf') {
 			return $this->fixturePath('/etc/svxlink/' . $filename);
@@ -449,6 +455,10 @@ class SVXLink {
 
 	public function publishFailed() {
 		return $this->publishFailed;
+	}
+
+	public function markPublishFailed() {
+		$this->publishFailed = true;
 	}
 
 	// Multiply a configured minute count by 60. This is arithmetic on the

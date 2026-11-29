@@ -202,6 +202,16 @@ switch ($settings['orp_Mode']) {
 /* ---------------------------------------------------------- */
 /* FINISH UP */
 
+require_once dirname(__DIR__) . '/includes/classes/PathGuard.php';
+if (!$classSVXLink->publishFailed() && !PathGuard::testFixture()) {
+	$publishOut = array();
+	$publishRc = 0;
+	exec('sudo /usr/sbin/orp_helper config publish 2>&1', $publishOut, $publishRc);
+	if ($publishRc !== 0) {
+		$classSVXLink->markPublishFailed();
+	}
+}
+
 $publishFailed = $classSVXLink->publishFailed();
 
 if (!$publishFailed) {

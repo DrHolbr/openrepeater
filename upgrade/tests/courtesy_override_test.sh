@@ -14,7 +14,11 @@ helper="$ROOT_DIR/install/scripts/orp_helper"
 tcl="$ROOT_DIR/upgrade/tests/courtesy_override_test.tcl"
 
 tmp=$(orp_mktemp_dir)
-trap 'orp_cleanup_fixture "$tmp"' EXIT
+cleanup() {
+	sudo -n chown -R "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
+	orp_cleanup_fixture "$tmp"
+}
+trap cleanup EXIT
 live="$tmp/live"
 db="$tmp/openrepeater.db"
 host="$tmp/hostname"
@@ -122,9 +126,15 @@ rm -f "$override"
 clip_dir="$live/var/www/openrepeater/sounds/courtesy_tones"
 orp_mkdir "$clip_dir"
 printf 'clip\n' > "$clip_dir/3_Up_(Chord).wav"
+orp_fixture_traverse "$clip_dir"
+sudo -n chown www-data:www-data "$clip_dir/3_Up_(Chord).wav"
 sqlite3 "$db" "UPDATE settings SET value='3_Up_(Chord).wav' WHERE keyID='courtesy';"
 sqlite3 "$db" "UPDATE settings SET value='custom' WHERE keyID='courtesyMode';"
-pub=$(publish)
+events="$live/usr/local/share/svxlink/events.d"
+sudo -n chown root:root "$events" "$events/local"
+pub=$(sudo -n env ORP_BENCH_TEST_HARNESS=1 ORP_BENCH_HOSTNAME_FILE="$host" ORP_DB_PATH="$db" ORP_ROOT="$live" \
+	"$helper" config publish)
+sudo -n chown "$(id -u):$(id -g)" "$events" "$events/local" "$override"
 printf '%s\n' "$pub" | grep -q '^courtesy_mode=custom$'
 grep -F -q 'playFile "/usr/local/share/svxlink/sounds/courtesy_tones/3_Up_(Chord).wav"' "$override"
 [ "$(cat "$live/usr/local/share/svxlink/sounds/courtesy_tones/3_Up_(Chord).wav")" = "clip" ]
@@ -137,6 +147,7 @@ tclsh "$tcl" "$base" custom "/usr/local/share/svxlink/sounds/courtesy_tones/3_Up
 echo "ok: a selected courtesy file is written as playFile and repeater_down stays 400/360"
 
 custom_sum=$(sha256sum "$override" | awk '{print $1}')
+sqlite3 "$db" "UPDATE settings SET value='beep' WHERE keyID='courtesyMode';"
 local_dir=$(dirname "$override")
 chmod 0777 "$local_dir"
 set +e
@@ -192,6 +203,7 @@ echo "ok: events.d/local owned by another user is not written"
 
 rm -f "$clip_dir/3_Up_(Chord).wav"
 ln -s /etc/passwd "$clip_dir/3_Up_(Chord).wav"
+sqlite3 "$db" "UPDATE settings SET value='custom' WHERE keyID='courtesyMode';"
 set +e
 pub=$(publish 2>"$tmp/clip-link.err")
 rc=$?

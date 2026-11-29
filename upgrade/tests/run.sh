@@ -184,7 +184,7 @@ fi
 echo "ok: php -l"
 
 php "$ROOT_DIR/upgrade/tests/gpio_map_layout_test.php"
-php "$ROOT_DIR/upgrade/tests/publish_real_config_test.php" "$ROOT_DIR"
+bash "$ROOT_DIR/upgrade/tests/publish_real_config_test.sh"
 bash "$ROOT_DIR/upgrade/tests/custom_ident_publish_test.sh"
 bash "$ROOT_DIR/upgrade/tests/fixture_tmpdir_test.sh"
 bash "$ROOT_DIR/upgrade/tests/host_tree_guard_test.sh"

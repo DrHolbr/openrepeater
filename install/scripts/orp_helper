@@ -12,6 +12,9 @@
 
 # NOTE: NO NEED TO PREFIX COMMANDS WITH SUDO AS THIS SCRIPT IS INTENDED TO BE RUN AS ROOT USING SUDO COMMAND
 
+# Files this helper creates are world-readable only when the mode says so.
+umask 022
+
 ####### WORK IN PROGRESS........
 
 ###############################################################################
@@ -873,7 +876,12 @@ function config_install_ident_clip() {
 		return 1
 	fi
 	tmp=$(mktemp "$dir/.orp-ident.XXXXXX")
-	cp -- "$src" "$tmp"
+	# www-data opens the clip. Root never follows a swapped symlink.
+	if ! wwwdata_read_capped "$src" "$tmp" 67108864; then
+		rm -f "$tmp"
+		echo "refused: identification mode custom is not published because the clip is not a regular file. The stored mode was not changed." >&2
+		return 1
+	fi
 	chmod 644 "$tmp"
 	mv -f -- "$tmp" "$dest"
 }
@@ -1108,7 +1116,12 @@ function config_install_courtesy_clip() {
 		return 1
 	fi
 	tmp=$(mktemp "$dir/.orp-courtesy.XXXXXX")
-	cp -- "$src" "$tmp"
+	# www-data opens the clip. Root never follows a swapped symlink.
+	if ! wwwdata_read_capped "$src" "$tmp" 67108864; then
+		rm -f "$tmp"
+		echo "refused: custom courtesy file is not a regular file. The previous runtime was not changed." >&2
+		return 1
+	fi
 	chmod 644 "$tmp"
 	mv -f -- "$tmp" "$dest"
 }
@@ -1312,24 +1325,60 @@ function config_dest() {
 	native_path /etc/svxlink/svxlink.conf
 }
 
-# Read a www-data file into a root temp. head -c enforces the cap. pipefail
-# makes a failed cat fail the pipeline. Root does not open the source.
+# Read a www-data file into a root temp. www-data opens it O_NOFOLLOW, so a
+# symlink swapped in after a name check is not followed and root never reads
+# the source. The default cap is 1 MiB. Clip copies pass 64 MiB.
 function wwwdata_read_capped() {
-	local src=$1 dest=$2 limit=1048576 bytes
-	if [ ! -f "$src" ] || [ -L "$src" ]; then
-		echo "refused: staged path is not a regular file" >&2
+	local src=$1 dest=$2 limit=${3:-1048576} bytes rc=0
+	if [ "$(id -u)" -ne 0 ]; then
+		echo "refused: staged file was not read as www-data" >&2
 		return 1
 	fi
-	if ! (set -o pipefail; timeout 5 setpriv --reuid=www-data --regid=www-data --init-groups -- cat -- "$src" | head -c $((limit + 1)) > "$dest"); then
-		echo "refused: staged file was not read as www-data" >&2
+	timeout 5 setpriv --reuid=www-data --regid=www-data --init-groups -- \
+		python3 - "$src" "$limit" > "$dest" <<'PY' || rc=$?
+import os, stat, sys
+src, limit = sys.argv[1], int(sys.argv[2])
+flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
+try:
+    fd = os.open(src, flags)
+except OSError:
+    sys.exit(2)
+try:
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        sys.exit(4)
+    if info.st_size <= 0:
+        sys.exit(5)
+    if info.st_size > limit:
+        sys.exit(3)
+    remaining = info.st_size
+    while remaining:
+        chunk = os.read(fd, min(remaining, 1024 * 1024))
+        if not chunk:
+            sys.exit(5)
+        os.write(1, chunk)
+        remaining -= len(chunk)
+finally:
+    os.close(fd)
+PY
+	if [ "$rc" -ne 0 ]; then
+		rm -f "$dest"
+		case "$rc" in
+			3) echo "refused: staged file is larger than ${limit} bytes" >&2 ;;
+			5) echo "refused: staged file is empty" >&2 ;;
+			2|4) echo "refused: staged path is not a regular file" >&2 ;;
+			*) echo "refused: staged file was not read as www-data" >&2 ;;
+		esac
 		return 1
 	fi
 	bytes=$(wc -c < "$dest" | tr -d ' ')
 	if [ "$bytes" -gt "$limit" ]; then
+		rm -f "$dest"
 		echo "refused: staged file is larger than ${limit} bytes" >&2
 		return 1
 	fi
 	if [ "$bytes" -eq 0 ]; then
+		rm -f "$dest"
 		echo "refused: staged file is empty" >&2
 		return 1
 	fi
@@ -1484,6 +1533,20 @@ function prepare_armed_companions() {
 				queue_companion "$src" "$dest" || return 1
 			fi
 		done < <(find -P "$stage" -maxdepth 1 -type f -name 'ORP_*Logic_Port*.tcl' | sort)
+		while IFS= read -r src; do
+			[ -n "$src" ] || continue
+			name=$(basename "$src")
+			if [[ ! "$name" =~ ^Module[A-Za-z0-9_]+\.conf$ ]]; then
+				echo "refused: staged ${name} is not a module config" >&2
+				return 1
+			fi
+			dest=$(native_path "/etc/svxlink/svxlink.d/${name}")
+			if [ -L "$dest" ]; then
+				echo "refused: ${dest} is a symbolic link" >&2
+				return 1
+			fi
+			queue_companion "$src" "$dest" || return 1
+		done < <(find -P "$stage" -maxdepth 1 -type f -name 'Module*.conf' | sort)
 	fi
 }
 
@@ -1851,22 +1914,28 @@ function config_publish {
 	conf_existed=0
 	publish_staged=0
 	staged_ui=$(module_root_path /var/lib/openrepeater/staged/svxlink.conf)
-	if [ -f "$staged_ui" ] && [ ! -L "$staged_ui" ] \
-		&& grep -q '^\[GLOBAL\]$' "$staged_ui" && grep -q '^LOGICS=' "$staged_ui"; then
-		config_logic_select || { logic_type=staged; logic_name=staged; }
-		if ! config_ident_load; then
-			rm -f "$snapshot"
-			echo "refused: identification was not loaded. The runtime config was not replaced."
-			return 1
-		fi
-		raw=$(mktemp)
-		cards=0
-		alsa_cards_present && cards=1
-		if ! read_staged_for_publish "$staged_ui" "$raw"; then
+	raw=$(mktemp)
+	use_staged=0
+	# Grep the root copy from wwwdata_read_capped. Do not open the staged file as root.
+	if [ -L "$staged_ui" ] || [ -e "$staged_ui" ]; then
+		if ! wwwdata_read_capped "$staged_ui" "$raw"; then
 			rm -f "$snapshot" "$raw"
 			echo "refused: the UI svxlink.conf was not read. The runtime config was not replaced."
 			return 1
 		fi
+		if grep -q '^\[GLOBAL\]$' "$raw" && grep -q '^LOGICS=' "$raw"; then
+			use_staged=1
+		fi
+	fi
+	if [ "$use_staged" -eq 1 ]; then
+		config_logic_select || { logic_type=staged; logic_name=staged; }
+		if ! config_ident_load; then
+			rm -f "$snapshot" "$raw"
+			echo "refused: identification was not loaded. The runtime config was not replaced."
+			return 1
+		fi
+		cards=0
+		alsa_cards_present && cards=1
 		if ! cp -- "$raw" "$snapshot"; then
 			rm -f "$snapshot" "$raw"
 			echo "refused: the UI svxlink.conf was not copied. The runtime config was not replaced."
@@ -1882,13 +1951,17 @@ function config_publish {
 			return 1
 		fi
 		publish_staged=1
-	elif ! config_logic_select; then
-		rm -f "$snapshot"
-		return 1
-	elif ! config_render "$snapshot"; then
-		rm -f "$snapshot"
-		echo "refused: config was not rendered"
-		return 1
+	else
+		rm -f "$raw"
+		if ! config_logic_select; then
+			rm -f "$snapshot"
+			return 1
+		fi
+		if ! config_render "$snapshot"; then
+			rm -f "$snapshot"
+			echo "refused: config was not rendered"
+			return 1
+		fi
 	fi
 	sum_before=$(sha256sum "$snapshot" | awk '{print $1}')
 	if ! config_courtesy_load; then

@@ -487,6 +487,22 @@ import pwd
 import sys
 
 op, spec, path = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def harness_name_id(kind, name):
+    # A clean box has no svxlink account. The fixture passwd is the one the
+    # installer wrote. Production still refuses an unknown name.
+    if os.environ.get("ORP_BENCH_TEST_HARNESS") != "1":
+        return None
+    root = os.environ.get("ORP_ROOT", "")
+    listed = os.path.join(root, "etc", kind) if root else ""
+    if listed and os.path.isfile(listed) and not os.path.islink(listed):
+        with open(listed, encoding="utf-8") as handle:
+            for line in handle:
+                parts = line.rstrip("\n").split(":")
+                if parts and parts[0] == name and len(parts) > 2 and parts[2].isdigit():
+                    return int(parts[2])
+    return 0
+
 if not path.startswith("/") or "\0" in path or "//" in path:
     sys.stderr.write("refused: unsafe path %s\n" % path)
     sys.exit(1)
@@ -515,11 +531,20 @@ try:
                 try:
                     uid = int(user)
                 except ValueError:
-                    uid = pwd.getpwnam(user).pw_uid
+                    try:
+                        uid = pwd.getpwnam(user).pw_uid
+                    except KeyError:
+                        uid = harness_name_id("passwd", user)
                 try:
                     gid = int(group)
                 except ValueError:
-                    gid = grp.getgrnam(group).gr_gid
+                    try:
+                        gid = grp.getgrnam(group).gr_gid
+                    except KeyError:
+                        gid = harness_name_id("group", group)
+                if uid is None or gid is None:
+                    sys.stderr.write("refused: unknown user or group %s\n" % spec)
+                    sys.exit(1)
                 os.fchown(opened, uid, gid)
             else:
                 sys.stderr.write("refused: unknown operation %s\n" % op)
