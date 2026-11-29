@@ -141,32 +141,55 @@ class System {
 	###############################################
 
 	public function memory_usage() {
-		$meminfo = $this->orp_helper_call('info','memory_usage');
-		$meminfo = explode( "\n", $meminfo );
-		$meminfo = array_diff($meminfo, [""]);
+		return $this->memory_usage_from_text($this->orp_helper_call('info','memory_usage'));
+	}
 
-		for ($i = 0; $i < count($meminfo); $i++)
-		{
-			list($item, $data) = explode(":", $meminfo[$i], 2);
-			$item = trim(chop($item));
-			$data = intval(preg_replace("/[^0-9]/", "", trim(chop($data)))); //Remove non numeric characters
-			switch($item)
-			{
+	// Used is memory that is not reclaimable. MemAvailable already excludes
+	// buffers, cache, and SReclaimable. Buffered and Cached stay the raw
+	// Buffers and Cached lines. When MemAvailable is missing, used is
+	// MemTotal - MemFree - Buffers - Cached - SReclaimable, so
+	// used + free + buffers + cached + reclaimable equals MemTotal.
+	public function memory_usage_from_text($meminfo) {
+		$total_mem = 0;
+		$free_mem = 0;
+		$buffer_mem = 0;
+		$cache_mem = 0;
+		$sreclaim_mem = 0;
+		$available_mem = null;
+		$lines = preg_split("/\r\n|\n|\r/", (string)$meminfo);
+		foreach ($lines as $line) {
+			if (strpos($line, ':') === false) {
+				continue;
+			}
+			list($item, $data) = explode(":", $line, 2);
+			$item = trim($item);
+			$data = intval(preg_replace("/[^0-9]/", "", trim($data)));
+			switch ($item) {
 				case "MemTotal": $total_mem = $data; break;
 				case "MemFree": $free_mem = $data; break;
+				case "MemAvailable": $available_mem = $data; break;
 				case "Buffers": $buffer_mem = $data; break;
 				case "Cached": $cache_mem = $data; break;
+				case "SReclaimable": $sreclaim_mem = $data; break;
 				default: break;
 			}
 		}
 
-		$used_mem = $total_mem - $free_mem;
+		if ($available_mem !== null) {
+			$used_mem = $total_mem - $available_mem;
+		} else {
+			$used_mem = $total_mem - $free_mem - $buffer_mem - $cache_mem - $sreclaim_mem;
+		}
+		if ($used_mem < 0) {
+			$used_mem = 0;
+		}
 
+		$safe_total = $total_mem > 0 ? $total_mem : 1;
 		return [
-			'percent_used' => round(($used_mem / $total_mem) * 100),
-			'percent_free' => round(($free_mem / $total_mem) * 100),
-			'percent_buff' => round(($buffer_mem / $total_mem) * 100),
-			'percent_cach' => round(($cache_mem / $total_mem) * 100),
+			'percent_used' => $total_mem > 0 ? (int) round(($used_mem / $safe_total) * 100) : 0,
+			'percent_free' => $total_mem > 0 ? (int) round(($free_mem / $safe_total) * 100) : 0,
+			'percent_buff' => $total_mem > 0 ? (int) round(($buffer_mem / $safe_total) * 100) : 0,
+			'percent_cach' => $total_mem > 0 ? (int) round(($cache_mem / $safe_total) * 100) : 0,
 			'used_mem' => $this->capacity($used_mem / 1000),
 			'free_mem' => $this->capacity($free_mem / 1000),
 			'buffer_mem' => $this->capacity($buffer_mem / 1000),
