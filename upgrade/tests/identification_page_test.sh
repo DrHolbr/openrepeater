@@ -367,6 +367,40 @@ foreach ($expect as $key => $value) {
 }
 ' "$db"
 echo "ok: second settings GET is idempotent and preserves an existing CTCSS threshold"
+php -r '
+$db = new SQLite3($argv[1]);
+$stmt = $db->prepare("UPDATE settings SET value = :value WHERE keyID = \"txCtcssLevel\"");
+$stmt->bindValue(":value", "5", SQLITE3_TEXT);
+$stmt->execute();
+' "$db"
+curl -s -b "$jar" -o "$tmp/settings-level.html" "http://127.0.0.1:${port}/settings.php"
+php -r '
+$db = new SQLite3($argv[1]);
+$got = $db->querySingle("SELECT value FROM settings WHERE keyID=\"txCtcssLevel\"");
+if ($got !== "-27") {
+	fwrite(STDERR, "FAIL: stored level 5 became " . var_export($got, true) . "\n");
+	exit(1);
+}
+' "$db"
+echo "ok: a stored 1-20 CTCSS level is converted instead of flattened to -24"
+settings_token=$(http_token "$(cat "$tmp/settings-level.html")")
+code=$(curl -s -o "$tmp/level-hot.body" -w '%{http_code}' -b "$jar" \
+	-H "X-CSRF-Token: ${settings_token}" \
+	--data-urlencode 'txCtcssLevel=-6' \
+	--data-urlencode "csrf_token=${settings_token}" \
+	"http://127.0.0.1:${port}/functions/ajax_db_update.php")
+[ "$code" = "400" ]
+printf 'refused\n' | cmp -s - "$tmp/level-hot.body"
+[ "$(sqlite3 "$db" "SELECT value FROM settings WHERE keyID='txCtcssLevel';")" = "-27" ]
+code=$(curl -s -o "$tmp/level-ok.body" -w '%{http_code}' -b "$jar" \
+	-H "X-CSRF-Token: ${settings_token}" \
+	--data-urlencode 'txCtcssLevel=-24' \
+	--data-urlencode "csrf_token=${settings_token}" \
+	"http://127.0.0.1:${port}/functions/ajax_db_update.php")
+[ "$code" = "200" ]
+grep -q '^updated$' "$tmp/level-ok.body"
+[ "$(sqlite3 "$db" "SELECT value FROM settings WHERE keyID='txCtcssLevel';")" = "-24" ]
+echo "ok: txCtcssLevel hotter than -20 is refused and -24 is stored"
 
 curl -s -b "$jar" -o "$tmp/modules.html" "http://127.0.0.1:${port}/modules.php"
 assert_complete modules "$tmp/modules.html" 'action="/modules.php"'

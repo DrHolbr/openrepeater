@@ -127,6 +127,7 @@ fail_closed() {
 }
 
 # Copy a directory's immediate children without following a symbolic link.
+# Root does not use this for a www-data sounds directory.
 copy_dir_children() {
 	local src=$1 dest=$2
 	find -P "$src" -mindepth 1 -maxdepth 1 -exec cp -aP {} "$dest/" \;
@@ -136,7 +137,7 @@ copy_dir_children() {
 # after the preserved sounds tree was put back and before stock clips were
 # copied. A successful install leaves the seeded directory in place.
 restore_courtesy_preseed() {
-	local live snap
+	local live snap srcfile name
 	live=${courtesy_live:-}
 	snap=${courtesy_preseed:-}
 	if [ -z "$live" ] || [ -z "$snap" ]; then
@@ -147,7 +148,18 @@ restore_courtesy_preseed() {
 		return 0
 	fi
 	find -P "$live" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-	copy_dir_children "$snap" "$live"
+	while IFS= read -r srcfile; do
+		[ -n "$srcfile" ] || continue
+		name=$(basename -- "$srcfile")
+		if ! copy_clip_in "$srcfile" "$live/$name" 0; then
+			echo "courtesy tone rollback skipped ${name}: the clip was not written" >&2
+			continue
+		fi
+		if [ "$(id -u)" -ne 0 ]; then
+			bench_chmod 644 "$live/$name"
+			bench_chown "${web_group}:${web_group}" "$live/$name"
+		fi
+	done < <(find -P "$snap" -maxdepth 1 -type f -name '*.wav' | sort)
 	echo "courtesy tone directory restored from the pre-seed backup"
 }
 # Classification is read-only. A refusal exits before the nginx trap is armed.
@@ -402,7 +414,19 @@ seed_stock_courtesy_tones() {
 	snap="$hold/courtesy_tones.preseed"
 	rm -rf "$snap"
 	mkdir "$snap"
-	copy_dir_children "$dest" "$snap"
+	while IFS= read -r srcfile; do
+		[ -n "$srcfile" ] || continue
+		name=$(basename -- "$srcfile")
+		if [ "$(id -u)" -eq 0 ]; then
+			# www-data reads the library. Root only opens the root-owned snapshot.
+			if ! (set -o pipefail; wwwdata_read_clip "$srcfile" > "$snap/$name"); then
+				echo "skipped courtesy snapshot ${name}: not a regular readable WAV" >&2
+				continue
+			fi
+		else
+			cp -a -- "$srcfile" "$snap/$name"
+		fi
+	done < <(find -P "$dest" -maxdepth 1 -type f -name '*.wav' | sort)
 	bench_anchor_dir "${backup_root}/var/www/openrepeater/sounds"
 	rm -rf "${backup_root}/var/www/openrepeater/sounds/courtesy_tones.preseed"
 	cp -a "$snap" "${backup_root}/var/www/openrepeater/sounds/courtesy_tones.preseed"
@@ -418,20 +442,116 @@ seed_stock_courtesy_tones() {
 		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
 			continue
 		fi
-		tmp=$(mktemp "$dest/.orp-seed.XXXXXX")
-		cp "$srcfile" "$tmp"
-		bench_chmod 644 "$tmp"
-		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
-			rm -f "$tmp"
-			continue
+		if ! copy_clip_in "$srcfile" "$dest/$name" 0; then
+			echo "refused: stock courtesy clip ${name} was not written" >&2
+			exit 6
 		fi
-		mv "$tmp" "$dest/$name"
-		bench_chmod 644 "$dest/$name"
-		bench_chown "${web_group}:${web_group}" "$dest/$name"
+		if [ "$(id -u)" -ne 0 ]; then
+			bench_chmod 644 "$dest/$name"
+			bench_chown "${web_group}:${web_group}" "$dest/$name"
+		fi
 	done < <(find -P "$src" -maxdepth 1 -type f -name '*.wav' | sort)
 	# Uploads made against the old /var/lib library are copied in. An existing
 	# name, including every stock tone, is left unchanged.
 	migrate_legacy_library "$(p /var/lib/openrepeater/sounds/courtesy_tones)" "$dest"
+}
+# Root never opens a www-data path. As root, www-data reads the source
+# (O_NOFOLLOW, regular, 1..64 MiB) and creates the destination O_EXCL|O_NOFOLLOW.
+# A non-root fixture run has no privilege boundary and uses cp.
+wwwdata_read_clip() {
+	timeout 30 setpriv --reuid=www-data --regid=www-data --init-groups -- python3 -c '
+import os, stat, sys
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+st = os.fstat(fd)
+if not stat.S_ISREG(st.st_mode) or st.st_size <= 0 or st.st_size > 67108864:
+    sys.exit(4)
+left = st.st_size
+while left:
+    chunk = os.read(fd, min(left, 1 << 20))
+    if not chunk:
+        sys.exit(5)
+    sys.stdout.buffer.write(chunk)
+    left -= len(chunk)
+' "$1"
+}
+wwwdata_create_clip() {
+	timeout 30 setpriv --reuid=www-data --regid=www-data --init-groups -- python3 -c '
+import os, sys
+dest = sys.argv[1]
+fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+total = 0
+ok = False
+try:
+    while True:
+        chunk = sys.stdin.buffer.read(1 << 20)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > 67108864:
+            sys.exit(3)
+        os.write(fd, chunk)
+    os.fchmod(fd, 0o644)
+    ok = total > 0
+finally:
+    os.close(fd)
+    if not ok:
+        os.unlink(dest)
+sys.exit(0 if ok else 5)
+' "$1"
+}
+# Same create flags as wwwdata_create_clip, run as root. Used only when
+# www-data cannot write the destination directory, so that directory is not
+# a path www-data can swap.
+root_create_clip() {
+	python3 -c '
+import os, sys
+dest = sys.argv[1]
+fd = os.open(dest, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+total = 0
+ok = False
+try:
+    while True:
+        chunk = sys.stdin.buffer.read(1 << 20)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > 67108864:
+            sys.exit(3)
+        os.write(fd, chunk)
+    os.fchmod(fd, 0o644)
+    ok = total > 0
+finally:
+    os.close(fd)
+    if not ok:
+        os.unlink(dest)
+sys.exit(0 if ok else 5)
+' "$1"
+}
+dir_writable_by_wwwdata() {
+	local dir=$1
+	[ -d "$dir" ] && [ ! -L "$dir" ] || return 1
+	setpriv --reuid=www-data --regid=www-data --init-groups -- test -w "$dir"
+}
+# copy_clip_in SRC DEST WWW_SRC: WWW_SRC=1 when SRC is a www-data path.
+copy_clip_in() {
+	local src=$1 dest=$2 www_src=$3
+	if [ "$(id -u)" -ne 0 ]; then
+		cp -- "$src" "$dest"
+		return
+	fi
+	if dir_writable_by_wwwdata "$(dirname "$dest")"; then
+		if [ "$www_src" = 1 ]; then
+			(set -o pipefail; wwwdata_read_clip "$src" | wwwdata_create_clip "$dest")
+		else
+			(set -o pipefail; cat -- "$src" | wwwdata_create_clip "$dest")
+		fi
+	else
+		if [ "$www_src" = 1 ]; then
+			(set -o pipefail; wwwdata_read_clip "$src" | root_create_clip "$dest")
+		else
+			(set -o pipefail; cat -- "$src" | root_create_clip "$dest")
+		fi
+	fi
 }
 seed_stock_identification() {
 	local src dest srcfile name tmp
@@ -455,16 +575,14 @@ seed_stock_identification() {
 		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
 			continue
 		fi
-		tmp=$(mktemp "$dest/.orp-id-seed.XXXXXX")
-		cp -- "$srcfile" "$tmp"
-		bench_chmod 644 "$tmp"
-		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
-			rm -f "$tmp"
-			continue
+		if ! copy_clip_in "$srcfile" "$dest/$name" 0; then
+			echo "refused: stock identification clip ${name} was not written" >&2
+			exit 6
 		fi
-		mv "$tmp" "$dest/$name"
-		bench_chmod 644 "$dest/$name"
-		bench_chown "${web_group}:${web_group}" "$dest/$name"
+		if [ "$(id -u)" -ne 0 ]; then
+			bench_chmod 644 "$dest/$name"
+			bench_chown "${web_group}:${web_group}" "$dest/$name"
+		fi
 	done < <(find -P "$src" -maxdepth 1 -type f -name '*.wav' | sort)
 }
 migrate_legacy_library() {
@@ -480,16 +598,14 @@ migrate_legacy_library() {
 		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
 			continue
 		fi
-		tmp=$(mktemp "$dest/.orp-migrate.XXXXXX")
-		cp -- "$srcfile" "$tmp"
-		bench_chmod 644 "$tmp"
-		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
-			rm -f "$tmp"
+		if ! copy_clip_in "$srcfile" "$dest/$name" 1; then
+			echo "skipped legacy clip ${name}: not a regular readable WAV" >&2
 			continue
 		fi
-		mv "$tmp" "$dest/$name"
-		bench_chmod 644 "$dest/$name"
-		bench_chown "${web_group}:${web_group}" "$dest/$name"
+		if [ "$(id -u)" -ne 0 ]; then
+			bench_chmod 644 "$dest/$name"
+			bench_chown "${web_group}:${web_group}" "$dest/$name"
+		fi
 	done < <(find -P "$legacy" -maxdepth 1 -type f -name '*.wav' | sort)
 }
 install_web_anchor sounds
@@ -728,6 +844,21 @@ if [ "$(bench_lstat_kind "$db_file")" = missing ]; then
 fi
 bench_chmod 660 "$db_file"
 bench_chown "root:${web_group}" "$db_file"
+# version_num only. A second run that already reads 2.2.0 does not rewrite the file.
+migrate_station_version() {
+	local db=$1 current count
+	[ -f "$db" ] && [ ! -L "$db" ] || return 0
+	current=$(sqlite3 -batch "$db" "SELECT ifnull(version_num,'') FROM version_info LIMIT 1;" 2>/dev/null || true)
+	if [ "$current" = "2.2.0" ]; then
+		return 0
+	fi
+	sqlite3 -batch "$db" "UPDATE version_info SET version_num='2.2.0';"
+	count=$(sqlite3 -batch "$db" "SELECT COUNT(*) FROM version_info;")
+	if [ "$count" = "0" ]; then
+		sqlite3 -batch "$db" "INSERT INTO version_info (version_num) VALUES ('2.2.0');"
+	fi
+}
+migrate_station_version "$db_file"
 # Sticky and group-writable only after the database inode is root-owned.
 # www-data can create SQLite journals and cannot replace that inode.
 bench_chmod 1770 "$(p /var/lib/openrepeater/db)"

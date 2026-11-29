@@ -76,7 +76,7 @@ if (($rx['RX_Port1']['SQL_DET'] ?? '') !== 'CTCSS' || isset($rx['RX_Port1']['GPI
 	fail('CTCSS squelch still wrote a GPIO pin');
 }
 $kept = SVXLink::ctcssLevelDbfs('-18');
-if ($kept !== '-18') {
-	fail('an existing dBFS level was rewritten');
+if ($kept !== '-20') {
+	fail('a level hotter than -20 dBFS was published');
 }
 echo "ok: 26.05 event handler, modules, CTCSS dBFS, and DTMF keys\n";

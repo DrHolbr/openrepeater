@@ -440,9 +440,31 @@ class SVXLink {
 		$section_count = 0;
 		foreach($input_array as $ini_section => $ini_section_array) {
 			$section_count++;
+			if (!is_string($ini_section) || preg_match('/[\r\n\[\]=]/', $ini_section)) {
+				$this->moduleConflict = 'module section name is not a single token';
+				$this->publishFailed = true;
+				return false;
+			}
 			if ($section_count > 1) { $ini_return .= $section_separator . "\n\n";}
 		    $ini_return .= "[" . $ini_section . "]\n";
 			foreach($ini_section_array as $key => $value) {
+				$key = (string)$key;
+				if (preg_match('/[\r\n\[\]=]/', $key)) {
+					$this->moduleConflict = 'module option name is not a single token';
+					$this->publishFailed = true;
+					return false;
+				}
+				if (is_array($value) || is_object($value)) {
+					$this->moduleConflict = 'module option value is not a single line';
+					$this->publishFailed = true;
+					return false;
+				}
+				$value = (string)$value;
+				if (preg_match('/[\r\n]/', $value)) {
+					$this->moduleConflict = 'module option value contains a line break';
+					$this->publishFailed = true;
+					return false;
+				}
 				$ini_return .= $key . "=" . $value . "\n";
 			}
 		    $ini_return .= "\n";
@@ -522,13 +544,23 @@ class SVXLink {
 			return '-24';
 		}
 		$level = (float)$raw;
-		// 19.09 stored a 1–20 step. 26.05 CTCSS_LEVEL is dBFS and defaults to -24.
-		if ($level > 0) {
+		if (!is_finite($level)) {
 			return '-24';
 		}
-		if ($level < -40) {
-			return '-40';
+		// 19.09 stored percent of full scale. Map it to dBFS and never publish
+		// hotter than that stored level or than the -24 default.
+		if ($level > 0 && $level <= 100) {
+			// floor(): never round toward hotter. No -40 floor here: a tiny
+			// legacy percent stays as quiet as it was.
+			return (string)(int)min(-24.0, floor(20 * log10($level / 100)));
+		} elseif ($level >= 0) {
+			return '-24';
 		}
+		// -6 dBFS is full deviation in the 26.05 calibration. Cap the tone.
+		if ($level > -20) {
+			$level = -20.0;
+		}
+		// No floor: clamping a quieter stored level up would make it hotter.
 		if ((int)$level == $level) {
 			return (string)(int)$level;
 		}
@@ -698,6 +730,9 @@ class SVXLink {
 		}
 		if ($format == 'ini') {
 			$data = $this->build_ini($data); // Convert Array to INI format
+			if ($data === false) {
+				return $this->publishFailure();
+			}
 		}
 		$file_output = $this->orpFileHeader . $data;
 		$full_file_path = $this->configDestination($filename);

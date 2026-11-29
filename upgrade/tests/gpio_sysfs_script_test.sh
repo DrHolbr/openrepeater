@@ -66,4 +66,43 @@ rc=$?
 set -e
 [ "$rc" -ne 0 ]
 printf '%s\n' "$out" | grep -q 'not a BCM line'
-echo "ok: the exporter uses base 512 and refuses a missing MCP23017"
+printf 'GPIO_OUT_HIGH="gpio566"\n' > "$tmp/firmware.conf"
+set +e
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/firmware.conf" "$setup" up 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ]
+printf '%s\n' "$out" | grep -q 'not a BCM line'
+[ ! -e "$sys/gpio566" ]
+printf 'GPIO_OUT_HIGH="gpio540"\n' > "$tmp/soc-extra.conf"
+set +e
+out=$(ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/soc-extra.conf" "$setup" up 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ]
+[ ! -e "$sys/gpio540" ]
+printf 'GPIO_OUT_HIGH="gpio600"\nGPIO_OUT_LOW="gpio615"\n' > "$tmp/mcp-live.conf"
+out=$(ORP_GPIO_SYSFS="$mcp" ORP_GPIO_CONF="$tmp/mcp-live.conf" "$setup" up)
+[ "$(cat "$mcp/gpio600/direction")" = "out" ]
+[ "$(cat "$mcp/gpio615/direction")" = "out" ]
+printf 'GPIO_OUT_HIGH="gpio616"\n' > "$tmp/mcp-extra.conf"
+set +e
+out=$(ORP_GPIO_SYSFS="$mcp" ORP_GPIO_CONF="$tmp/mcp-extra.conf" "$setup" up 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ]
+[ ! -e "$mcp/gpio616" ]
+: > "$sys/export"
+rm -rf "$sys/gpio530" "$sys/gpio18"
+mkdir -p "$tmp/cwd"
+printf 'decoy\n' > "$tmp/cwd/gpio18"
+printf 'GPIO_OUT_HIGH="*"\n' > "$tmp/glob.conf"
+set +e
+out=$(cd "$tmp/cwd" && ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/glob.conf" "$setup" up 2>&1)
+rc=$?
+set -e
+[ "$rc" -ne 0 ]
+[ ! -s "$sys/export" ]
+[ ! -e "$sys/gpio18" ]
+[ ! -e "$sys/gpio530" ]
+echo "ok: the exporter uses base 512, refuses firmware and extra lines, and does not glob tokens"

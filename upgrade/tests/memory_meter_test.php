@@ -48,4 +48,19 @@ $fallback = $sys->memory_usage_from_text($without);
 if ($fallback['percent_used'] !== 30 || $fallback['percent_cach'] !== 40 || $fallback['percent_buff'] !== 5) {
 	fail('fallback used percent is ' . $fallback['percent_used']);
 }
+$blank = <<<'EOF'
+MemTotal:       1000000 kB
+MemFree:         100000 kB
+MemAvailable:
+Buffers:          50000 kB
+Cached:          400000 kB
+SReclaimable:    150000 kB
+EOF;
+$skipped = $sys->memory_usage_from_text($blank);
+if ($skipped['percent_used'] !== 30) {
+	fail('an empty MemAvailable line was read as 0 and used percent is ' . $skipped['percent_used']);
+}
+if ($skipped['percent_used'] === 100) {
+	fail('an empty MemAvailable line showed 100 percent used');
+}
 echo "ok: used memory excludes a large buff/cache and the other meters stay put\n";

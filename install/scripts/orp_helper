@@ -1531,6 +1531,34 @@ function armed_wiring_installed() {
 	return 1
 }
 
+# Root copy of a staged Module*.conf: one section, and no path directives.
+module_conf_one_section() { # root copy, staged basename
+	local want="[${2%.conf}]"
+	python3 - "$1" "$want" <<'PY'
+import re, sys
+path, want = sys.argv[1], sys.argv[2]
+sections = 0
+try:
+    lines = open(path, encoding="utf-8").read().splitlines()
+except (OSError, UnicodeDecodeError):
+    sys.exit(1)
+for line in lines:
+    s = line.strip()
+    if not s or s.startswith("#"):
+        continue
+    if s.startswith("["):
+        sections += 1
+        if s != want or sections > 1:
+            sys.exit(1)
+        continue
+    if sections != 1 or not re.match(r"^[A-Z0-9_]+=", s):
+        sys.exit(1)
+    if re.match(r"^(EVENT_HANDLER|MODULE_PATH|CFG_DIR|LOGIC_CORE_PATH)=", s):
+        sys.exit(1)
+sys.exit(0 if sections == 1 else 1)
+PY
+}
+
 # Companion bodies are validated before install. The final rename uses a
 # temporary file in the destination directory, so that rename is atomic
 # on that filesystem.
@@ -1544,6 +1572,12 @@ function prepare_armed_companions() {
 		tmp=$(mktemp "$COMPANION_DIR/body.XXXXXX")
 		if ! wwwdata_read_capped "$src" "$tmp"; then
 			return 1
+		fi
+		if [[ "$(basename "$dest")" == Module*.conf ]]; then
+			if ! module_conf_one_section "$tmp" "$(basename "$dest")"; then
+				echo "refused: $(basename "$dest") is not one module section" >&2
+				return 1
+			fi
 		fi
 		printf '%s %s\n' "$tmp" "$dest" >> "$COMPANION_DIR/manifest"
 	}

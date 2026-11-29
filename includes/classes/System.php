@@ -163,6 +163,9 @@ class System {
 			}
 			list($item, $data) = explode(":", $line, 2);
 			$item = trim($item);
+			if (!preg_match('/[0-9]/', $data)) {
+				continue;
+			}
 			$data = intval(preg_replace("/[^0-9]/", "", trim($data)));
 			switch ($item) {
 				case "MemTotal": $total_mem = $data; break;

@@ -26,6 +26,12 @@ foreach ($_POST as $key => $value) {
 		echo "orp_Mode is not repeater or simplex. Nothing was written.\n";
 		exit;
 	}
+	if ($key === 'txCtcssLevel' && preg_match('/^-(2[0-9]|[3-9][0-9])(\.[0-9])?$/', $value) !== 1) {
+		http_response_code(400);
+		header('Content-Type: text/plain; charset=UTF-8');
+		echo "refused\n";
+		exit;
+	}
 	if ($key === 'courtesyMode' && $value !== 'disabled' && $value !== 'beep' && $value !== 'custom') {
 		http_response_code(400);
 		header('Content-Type: text/plain; charset=UTF-8');
