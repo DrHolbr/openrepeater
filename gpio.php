@@ -44,7 +44,7 @@ $chipInfo = GpioMap::readOnlyChipInfo($gpioinfoBin);
 						<h2><i class="icon-info-sign"></i> GPIO map (read-only)</h2>
 					</div>
 					<div class="box-content">
-						<p>This page does not export pins, drive outputs, or key a transmitter. A number from 0 to 27 is only a BCM header candidate on gpiochip0. A number from 496 to 511 is a conditional MCP23017 offset if the old kernel base was 496, and it is never a BCM number. orp-test has no MCP23017, so that line is absent and activation is not applied. A number with no source name stays an evidence gap, not a guessed output.</p>
+						<p>This page does not export pins, drive outputs, or key a transmitter. A number from 0 to 27 is a BCM line offset on the SoC gpiochip. SvxLink 26.05 opens it with GPIOD. It is not a sysfs number: on Trixie the SoC base is 512, so BCM 26 is sysfs 538. A number from 496 to 511 is an MCP23017 offset from the old base 496. If that chip's label is absent, the pin is not configured. A number with no source name stays an evidence gap.</p>
 						<div class="gpio-map-scroll">
 						<table class="table table-striped table-bordered">
 							<thead>
@@ -62,6 +62,7 @@ $chipInfo = GpioMap::readOnlyChipInfo($gpioinfoBin);
 									<th>Chip candidate</th>
 									<th>Line offset candidate</th>
 									<th>Expander pin if base 496</th>
+									<th>Publish</th>
 									<th>Support</th>
 									<th>Activation</th>
 								</tr>
@@ -82,6 +83,7 @@ $chipInfo = GpioMap::readOnlyChipInfo($gpioinfoBin);
 									<td><?php echo htmlspecialchars($row['chip_candidate'] === null ? '' : $row['chip_candidate']); ?></td>
 									<td><?php echo htmlspecialchars($row['line_offset_candidate'] === null ? '' : (string) $row['line_offset_candidate']); ?></td>
 									<td><?php echo htmlspecialchars($row['expander_pin'] === null ? '' : $row['expander_pin']); ?></td>
+									<td><?php echo htmlspecialchars(GpioMap::publishSummary($row['stored_number'], $row['preset_active'])); ?></td>
 									<td><?php echo htmlspecialchars($row['support_state']); ?></td>
 									<td><?php echo htmlspecialchars($row['activation']); ?></td>
 								</tr>

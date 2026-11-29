@@ -429,6 +429,68 @@ seed_stock_courtesy_tones() {
 		bench_chmod 644 "$dest/$name"
 		bench_chown "${web_group}:${web_group}" "$dest/$name"
 	done < <(find -P "$src" -maxdepth 1 -type f -name '*.wav' | sort)
+	# Uploads made against the old /var/lib library are copied in. An existing
+	# name, including every stock tone, is left unchanged.
+	migrate_legacy_library "$(p /var/lib/openrepeater/sounds/courtesy_tones)" "$dest"
+}
+seed_stock_identification() {
+	local src dest srcfile name tmp
+	src="$REPO_ROOT/install/sounds/identification"
+	dest="$web/sounds/identification"
+	if [ ! -d "$src" ] || [ -L "$src" ]; then
+		echo "refused: stock identification clips are missing" >&2
+		exit 6
+	fi
+	if [ ! -d "$dest" ] || [ -L "$dest" ]; then
+		echo "refused: identification directory is not a real directory" >&2
+		exit 6
+	fi
+	while IFS= read -r srcfile; do
+		[ -n "$srcfile" ] || continue
+		name=$(basename -- "$srcfile")
+		if [[ ! "$name" =~ ^[A-Za-z0-9._()-]+\.wav$ ]]; then
+			echo "refused: stock identification name ${name}" >&2
+			exit 6
+		fi
+		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
+			continue
+		fi
+		tmp=$(mktemp "$dest/.orp-id-seed.XXXXXX")
+		cp -- "$srcfile" "$tmp"
+		bench_chmod 644 "$tmp"
+		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
+			rm -f "$tmp"
+			continue
+		fi
+		mv "$tmp" "$dest/$name"
+		bench_chmod 644 "$dest/$name"
+		bench_chown "${web_group}:${web_group}" "$dest/$name"
+	done < <(find -P "$src" -maxdepth 1 -type f -name '*.wav' | sort)
+}
+migrate_legacy_library() {
+	local legacy=$1 dest=$2 srcfile name tmp
+	[ -d "$legacy" ] && [ ! -L "$legacy" ] || return 0
+	[ -d "$dest" ] && [ ! -L "$dest" ] || return 0
+	while IFS= read -r srcfile; do
+		[ -n "$srcfile" ] || continue
+		name=$(basename -- "$srcfile")
+		if [[ ! "$name" =~ ^[A-Za-z0-9._()[:space:]-]+\.wav$ ]]; then
+			continue
+		fi
+		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
+			continue
+		fi
+		tmp=$(mktemp "$dest/.orp-migrate.XXXXXX")
+		cp -- "$srcfile" "$tmp"
+		bench_chmod 644 "$tmp"
+		if [ -e "$dest/$name" ] || [ -L "$dest/$name" ]; then
+			rm -f "$tmp"
+			continue
+		fi
+		mv "$tmp" "$dest/$name"
+		bench_chmod 644 "$dest/$name"
+		bench_chown "${web_group}:${web_group}" "$dest/$name"
+	done < <(find -P "$legacy" -maxdepth 1 -type f -name '*.wav' | sort)
 }
 install_web_anchor sounds
 install_web_anchor backup
@@ -436,6 +498,12 @@ install_web_child "$web/sounds/courtesy_tones"
 install_web_child "$web/sounds/identification"
 install_web_child "$web/backup/restore"
 seed_stock_courtesy_tones
+seed_stock_identification
+migrate_legacy_library "$(p /var/lib/openrepeater/sounds/identification)" "$web/sounds/identification"
+tts_log=$(p /tmp/orp_tts.log)
+if [ -f "$tts_log" ] && [ ! -L "$tts_log" ]; then
+	rm -f -- "$tts_log"
+fi
 
 bench_anchor_dir "$(p /etc/nginx/sites-available)"
 bench_anchor_dir "$(p /etc/nginx/sites-enabled)"
@@ -458,6 +526,23 @@ fi
 bench_place_file "$REPO_ROOT/install/scripts/orp_helper" "$(p /usr/sbin/orp_helper)"
 bench_chmod 755 "$(p /usr/sbin/orp_helper)"
 bench_chown root:root "$(p /usr/sbin/orp_helper)"
+# The source-build gpio scripts live in /usr/local/sbin. Replace a copy that
+# still exports the stored number unchanged.
+install_gpio_script() {
+	local name=$1 dest
+	dest=$(p "/usr/local/sbin/${name}")
+	bench_anchor_dir "$(dirname "$dest")"
+	if [ -L "$dest" ]; then
+		echo "refused: ${dest} is a symbolic link" >&2
+		exit 6
+	fi
+	bench_place_file "$REPO_ROOT/install/scripts/${name}" "$dest"
+	bench_chmod 755 "$dest"
+	bench_chown root:root "$dest"
+}
+install_gpio_script svxlink_gpio_setup
+install_gpio_script svxlink_gpio_up
+install_gpio_script svxlink_gpio_down
 
 sudoers_tmp=$(mktemp)
 cat > "$sudoers_tmp" <<'EOF'

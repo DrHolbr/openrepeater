@@ -1,0 +1,148 @@
+#!/bin/bash
+# Export or unexport the pins named in gpio.conf.
+# A stored BCM number is soc_base+n. A stored 496-511 number is the
+# MCP23017 offset from that chip's live base. This script does not source
+# gpio.conf and does not treat the firmware expander as an MCP23017.
+set -euo pipefail
+umask 022
+
+action=${1:-}
+sysfs=${ORP_GPIO_SYSFS:-/sys/class/gpio}
+conf=${ORP_GPIO_CONF:-/etc/svxlink/gpio.conf}
+
+if [ "$action" != up ] && [ "$action" != down ]; then
+	echo "refused: gpio setup action must be up or down" >&2
+	exit 1
+fi
+if [ -L "$sysfs" ] || [ ! -d "$sysfs" ]; then
+	echo "refused: gpio sysfs path is not a directory" >&2
+	exit 1
+fi
+if [ -L "$conf" ] || [ ! -f "$conf" ]; then
+	echo "refused: gpio.conf is not a regular file" >&2
+	exit 1
+fi
+
+soc_base=
+soc_ngpio=
+mcp_base=
+mcp_ngpio=
+firmware_bases=()
+firmware_ngpios=()
+
+while IFS= read -r dir; do
+	[ -n "$dir" ] || continue
+	[ -L "$dir" ] && continue
+	label=$(tr -d '\n' < "$dir/label" 2>/dev/null || true)
+	base=$(tr -d '\n' < "$dir/base" 2>/dev/null || true)
+	ngpio=$(tr -d '\n' < "$dir/ngpio" 2>/dev/null || true)
+	[[ "$base" =~ ^[0-9]+$ ]] || continue
+	[[ "$ngpio" =~ ^[0-9]+$ ]] || ngpio=0
+	if printf '%s' "$label" | grep -E -q -i 'bcm2835|bcm2711|bcm2712|pinctrl-bcm|pinctrl-rp1'; then
+		soc_base=$base
+		soc_ngpio=$ngpio
+	elif printf '%s' "$label" | grep -E -q -i 'mcp23017'; then
+		mcp_base=$base
+		mcp_ngpio=$ngpio
+	else
+		firmware_bases+=("$base")
+		firmware_ngpios+=("$ngpio")
+	fi
+done < <(find -P "$sysfs" -mindepth 1 -maxdepth 1 -type d -name 'gpiochip*' | sort)
+
+in_span() {
+	local n=$1 base=$2 ngpio=$3
+	[ -n "$base" ] && [ "$ngpio" -gt 0 ] || return 1
+	[ "$n" -ge "$base" ] && [ "$n" -lt $((base + ngpio)) ]
+}
+
+in_firmware() {
+	local n=$1 i
+	[ "${#firmware_bases[@]}" -gt 0 ] || return 1
+	for i in "${!firmware_bases[@]}"; do
+		if in_span "$n" "${firmware_bases[$i]}" "${firmware_ngpios[$i]}"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+map_pin() {
+	local raw=$1 n
+	raw=${raw#gpio}
+	if [[ ! "$raw" =~ ^[0-9]+$ ]]; then
+		echo "refused: ${1} is not a GPIO id" >&2
+		return 1
+	fi
+	n=$raw
+	if in_span "$n" "$soc_base" "$soc_ngpio" || in_span "$n" "$mcp_base" "$mcp_ngpio" || in_firmware "$n"; then
+		printf '%s' "$n"
+		return 0
+	fi
+	if [ "$n" -le 27 ]; then
+		if [ -z "$soc_base" ]; then
+			echo "refused: BCM ${n} has no pinctrl-bcm2835 chip" >&2
+			return 1
+		fi
+		printf '%s' $((soc_base + n))
+		return 0
+	fi
+	if [ "$n" -ge 496 ] && [ "$n" -le 511 ]; then
+		if [ -z "$mcp_base" ]; then
+			echo "refused: GPIO pin ${n} needs the MCP23017 expander, and that chip is not attached" >&2
+			return 1
+		fi
+		printf '%s' $((mcp_base + n - 496))
+		return 0
+	fi
+	echo "refused: GPIO pin ${n} is not a BCM line, an MCP23017 offset, or a live sysfs id" >&2
+	return 1
+}
+
+conf_value() {
+	local key=$1 line
+	line=$(grep -E "^${key}=" "$conf" | head -n 1 || true)
+	line=${line#*=}
+	line=${line#\"}
+	line=${line%\"}
+	printf '%s' "$line"
+}
+
+apply_one() {
+	local token=$1 direction=$2 id
+	[ -n "$token" ] || return 0
+	id=$(map_pin "$token") || return 1
+	if [ "$action" = down ]; then
+		if [ -e "$sysfs/unexport" ]; then
+			printf '%s' "$id" > "$sysfs/unexport"
+		fi
+		return 0
+	fi
+	if [ -e "$sysfs/export" ]; then
+		printf '%s' "$id" > "$sysfs/export"
+	fi
+	if [ ! -d "$sysfs/gpio$id" ] && [ "$sysfs" != /sys/class/gpio ]; then
+		mkdir -p "$sysfs/gpio$id"
+	fi
+	if [ -d "$sysfs/gpio$id" ]; then
+		printf '%s' "$direction" > "$sysfs/gpio$id/direction"
+	fi
+}
+
+apply_list() {
+	local list=$1 direction=$2 token
+	for token in $list; do
+		apply_one "$token" "$direction" || return 1
+	done
+}
+
+apply_list "$(conf_value GPIO_IN_HIGH)" in || exit 1
+apply_list "$(conf_value GPIO_IN_LOW)" in || exit 1
+apply_list "$(conf_value GPIO_OUT_HIGH)" out || exit 1
+apply_list "$(conf_value GPIO_OUT_LOW)" out || exit 1
+
+if [ "$action" = up ]; then
+	echo up
+else
+	echo down
+fi

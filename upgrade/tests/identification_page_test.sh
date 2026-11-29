@@ -329,7 +329,7 @@ $expect = array(
 	"repeaterTimeoutSec" => "230",
 	"rxCtcssOpenThresh" => "10",
 	"rxCtcssCloseThresh" => "5",
-	"txCtcssLevel" => "9",
+	"txCtcssLevel" => "-24",
 );
 foreach ($expect as $key => $value) {
 	$got = $db->querySingle("SELECT value FROM settings WHERE keyID=\"".$key."\"");
@@ -356,7 +356,7 @@ $expect = array(
 	"txTone" => "88.5",
 	"rxCtcssOpenThresh" => "22",
 	"rxCtcssCloseThresh" => "5",
-	"txCtcssLevel" => "9",
+	"txCtcssLevel" => "-24",
 );
 foreach ($expect as $key => $value) {
 	$got = $db->querySingle("SELECT value FROM settings WHERE keyID=\"".$key."\"");

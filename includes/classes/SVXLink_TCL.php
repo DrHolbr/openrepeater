@@ -6,8 +6,8 @@
 class SVXLink_TCL {
 
     private $settingsArray;    
-    private $idPath = "/var/lib/openrepeater/sounds/identification/";
-    private $courtesyPath = "/var/lib/openrepeater/sounds/courtesy_tones/";
+    private $idPath = "/usr/local/share/svxlink/sounds/identification/";
+    private $courtesyPath = "/usr/local/share/svxlink/sounds/courtesy_tones/";
 
 
 	public function __construct($settingsArray) {

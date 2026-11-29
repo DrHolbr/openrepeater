@@ -59,6 +59,27 @@ $classSVXLink = new SVXLink($settings, $ports, $module);
 $classSVXLinkTCL = new SVXLink_TCL($settings);
 $classSVXLinkGPIO = new SVXLink_GPIO($gpio);
 
+if ($settings['orp_Mode'] !== 'advanced') {
+	$gpioBlock = GpioMap::pttSqlBlocker($ports);
+	if (is_array($gpioBlock)) {
+		$pin = isset($gpioBlock['pin']) ? $gpioBlock['pin'] : '';
+		$expander = (isset($gpioBlock['expander']) && $gpioBlock['expander'] === 'MCP23017') ? 'MCP23017' : 'MCP23017';
+		if (!preg_match('/^[0-9]{1,4}$/', $pin)) {
+			$pin = '0';
+		}
+		$notice = 'gpio_expander_missing=1&gpio_pin=' . rawurlencode($pin) . '&gpio_expander=' . rawurlencode($expander);
+		if (isset($_SESSION["new_repeater_settings"])) {
+			session_destroy();
+			$url = '../login.php';
+		} else {
+			$url = RequestGuard::safeReturnUrl(isset($_POST['return_url']) ? $_POST['return_url'] : '');
+		}
+		$join = (strpos($url, '?') === false) ? '?' : '&';
+		header('Location: '.$url.$join.$notice);
+		exit;
+	}
+}
+
 /* ---------------------------------------------------------- */
 /* --- LOGIC SETTINGS --- */
 
@@ -203,12 +224,21 @@ switch ($settings['orp_Mode']) {
 /* FINISH UP */
 
 require_once dirname(__DIR__) . '/includes/classes/PathGuard.php';
+$identClip = '';
+$moduleIdConflict = '';
 if (!$classSVXLink->publishFailed() && !PathGuard::testFixture()) {
 	$publishOut = array();
 	$publishRc = 0;
 	exec('sudo /usr/sbin/orp_helper config publish 2>&1', $publishOut, $publishRc);
 	if ($publishRc !== 0) {
 		$classSVXLink->markPublishFailed();
+		$publishText = implode("\n", $publishOut);
+		if (preg_match('/identification clip ([A-Za-z0-9._()-]+\.wav) is missing/', $publishText, $identMatch)) {
+			$identClip = $identMatch[1];
+		}
+		if (preg_match('/module ID ([0-9]+) is used by/', $publishText, $idMatch)) {
+			$moduleIdConflict = $idMatch[1];
+		}
 	}
 }
 
@@ -220,6 +250,15 @@ if (!$publishFailed) {
 
 if ($publishFailed) {
 	$notice = 'publish_failed=1';
+	if (!empty($identClip)) {
+		$notice = 'ident_clip=' . rawurlencode($identClip);
+	} elseif (!empty($moduleIdConflict)) {
+		$notice = 'module_id=' . rawurlencode($moduleIdConflict);
+	} elseif ($classSVXLink->moduleConflict() !== '') {
+		if (preg_match('/module ID ([0-9]+)/', $classSVXLink->moduleConflict(), $idMatch)) {
+			$notice = 'module_id=' . rawurlencode($idMatch[1]);
+		}
+	}
 	if (isset($_SESSION["new_repeater_settings"])) {
 		session_destroy();
 		$url = '../login.php';
@@ -231,24 +270,29 @@ if ($publishFailed) {
 	exit;
 }
 
-$gpioDown = shell_exec('sudo /usr/sbin/orp_helper svxlink gpio_down 2>&1');
-if (!orp_gpio_output_ok($gpioDown)) {
-	$notice = 'gpio_setup_failed=1';
-	$url = RequestGuard::safeReturnUrl(isset($_POST['return_url']) ? $_POST['return_url'] : '');
-	$join = (strpos($url, '?') === false) ? '?' : '&';
-	header('Location: '.$url.$join.$notice);
-	exit;
+// Built-in PTT and COS are GPIOD lines. The sysfs helper is only required
+// when gpio.conf still names an aux pin. A failure of that helper does not
+// block restart when no PTT or COS line depends on it. The test fixture
+// does not call the host helper.
+if (!PathGuard::testFixture()) {
+	$gpioText = $classSVXLinkGPIO->build_gpio_config();
+	$sysfsNeeded = preg_match('/^GPIO_(IN|OUT)_(HIGH|LOW)="[^"]*gpio[0-9]/m', $gpioText) === 1;
+	if ($sysfsNeeded && GpioMap::pttOrSqlUsesGpio($ports)) {
+		$gpioDown = shell_exec('sudo /usr/sbin/orp_helper svxlink gpio_down 2>&1');
+		$gpioUp = shell_exec('sudo /usr/sbin/orp_helper svxlink gpio_up 2>&1');
+		if (!orp_gpio_output_ok($gpioDown) || !orp_gpio_output_ok($gpioUp)) {
+			$notice = 'gpio_setup_failed=1';
+			$url = RequestGuard::safeReturnUrl(isset($_POST['return_url']) ? $_POST['return_url'] : '');
+			$join = (strpos($url, '?') === false) ? '?' : '&';
+			header('Location: '.$url.$join.$notice);
+			exit;
+		}
+	} elseif ($sysfsNeeded) {
+		shell_exec('sudo /usr/sbin/orp_helper svxlink gpio_down 2>&1');
+		shell_exec('sudo /usr/sbin/orp_helper svxlink gpio_up 2>&1');
+	}
+	shell_exec('sudo /usr/sbin/orp_helper svxlink restart 2>&1');
 }
-$gpioUp = shell_exec('sudo /usr/sbin/orp_helper svxlink gpio_up 2>&1');
-if (!orp_gpio_output_ok($gpioUp)) {
-	$notice = 'gpio_setup_failed=1';
-	$url = RequestGuard::safeReturnUrl(isset($_POST['return_url']) ? $_POST['return_url'] : '');
-	$join = (strpos($url, '?') === false) ? '?' : '&';
-	header('Location: '.$url.$join.$notice);
-	exit;
-}
-
-$shellout = shell_exec('sudo /usr/sbin/orp_helper svxlink restart');
 
 /* WHAT PAGE TO GO BACK TO */
 if (isset($_SESSION["new_repeater_settings"])) {

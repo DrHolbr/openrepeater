@@ -310,25 +310,62 @@ function svxlink_status {
 # and not a symlink. Do not install a gpio script that sources the
 # www-data-authored gpio.conf while it is still root.
 function gpio_bin_allowed() {
-	local bin=$1 owner
+	local bin=$1 owner mode
 	if [ -L "$bin" ] || [ ! -f "$bin" ] || [ ! -x "$bin" ]; then
-		echo "refused: ${bin} is not an executable file"
+		echo "refused: ${bin} is not an executable file" >&2
 		return 1
 	fi
 	owner=$(stat -c %u "$bin")
 	if [ "$owner" != "0" ]; then
-		echo "refused: ${bin} is not owned by root"
+		echo "refused: ${bin} is not owned by root" >&2
+		return 1
+	fi
+	mode=$(stat -c %a "$bin")
+	if [ $((8#$mode & 022)) -ne 0 ]; then
+		echo "refused: ${bin} is group or world writable" >&2
 		return 1
 	fi
 	return 0
 }
 
+# Production scripts live in /usr/local/sbin on the source build and in
+# /usr/sbin on a distro package. An explicit test path still has to pass
+# the same owner, type, and mode checks.
+function gpio_bin_resolve() {
+	local name=$1 override="" bin dir root prefix
+	case "$name" in
+		svxlink_gpio_up) override=${SVXLINK_GPIO_UP_BIN:-} ;;
+		svxlink_gpio_down) override=${SVXLINK_GPIO_DOWN_BIN:-} ;;
+		*)
+			echo "refused: ${name} is not a gpio helper" >&2
+			return 1
+			;;
+	esac
+	if [ -n "$override" ]; then
+		gpio_bin_allowed "$override" || return 1
+		printf '%s' "$override"
+		return 0
+	fi
+	if root=$(orp_root_prefix); then
+		prefix=$root
+	else
+		prefix=
+	fi
+	for dir in /usr/local/sbin /usr/sbin; do
+		bin="${prefix}${dir}/${name}"
+		if [ -e "$bin" ] || [ -L "$bin" ]; then
+			gpio_bin_allowed "$bin" || return 1
+			printf '%s' "$bin"
+			return 0
+		fi
+	done
+	echo "refused: ${name} was not found under /usr/local/sbin or /usr/sbin" >&2
+	return 1
+}
+
 function svxlink_gpio_up {
 	local bin rc
-	bin=${SVXLINK_GPIO_UP_BIN:-/usr/sbin/svxlink_gpio_up}
-	if ! gpio_bin_allowed "$bin"; then
-		return 1
-	fi
+	bin=$(gpio_bin_resolve svxlink_gpio_up) || return 1
 	"$bin"
 	rc=$?
 	if [ "$rc" -ne 0 ]; then
@@ -340,10 +377,7 @@ function svxlink_gpio_up {
 
 function svxlink_gpio_down {
 	local bin rc
-	bin=${SVXLINK_GPIO_DOWN_BIN:-/usr/sbin/svxlink_gpio_down}
-	if ! gpio_bin_allowed "$bin"; then
-		return 1
-	fi
+	bin=$(gpio_bin_resolve svxlink_gpio_down) || return 1
 	"$bin"
 	rc=$?
 	if [ "$rc" -ne 0 ]; then
@@ -843,6 +877,10 @@ function config_ident_clip_ready() {
 		return 1
 	fi
 	src=$(native_path "/var/www/openrepeater/sounds/identification/${name}")
+	if [ ! -e "$src" ]; then
+		echo "refused: identification mode custom is not published because the clip ${name} is missing from the identification library. The stored mode was not changed." >&2
+		return 1
+	fi
 	if [ -L "$src" ] || [ ! -f "$src" ]; then
 		echo "refused: identification mode custom is not published because the clip is not a regular file. The stored mode was not changed." >&2
 		return 1
@@ -1547,7 +1585,42 @@ function prepare_armed_companions() {
 			fi
 			queue_companion "$src" "$dest" || return 1
 		done < <(find -P "$stage" -maxdepth 1 -type f -name 'Module*.conf' | sort)
+		retire_stale_module_ids || return 1
 	fi
+}
+
+# A stock Module*.conf left in CFG_DIR can reuse an ID the UI is publishing.
+# Move that file aside. Two configs in this publish that share an ID are refused.
+function retire_stale_module_ids() {
+	local cfg tmp dest base id live live_id live_base
+	cfg=$(native_path /etc/svxlink/svxlink.d)
+	[ -d "$cfg" ] && [ ! -L "$cfg" ] || return 0
+	declare -A module_ids=()
+	while read -r tmp dest; do
+		[ -n "$tmp" ] || continue
+		base=$(basename "$dest")
+		[[ "$base" == Module*.conf ]] || continue
+		id=$(sed -n 's/^ID=//p' "$tmp" | head -n 1 | tr -d '[:space:]')
+		[[ "$id" =~ ^[0-9]+$ ]] || continue
+		if [ -n "${module_ids[$id]:-}" ]; then
+			echo "refused: module ID ${id} is used by ${module_ids[$id]} and ${base}" >&2
+			return 1
+		fi
+		module_ids[$id]=$base
+	done < "${COMPANION_DIR}/manifest"
+	while IFS= read -r live; do
+		[ -n "$live" ] || continue
+		live_base=$(basename "$live")
+		live_id=$(sed -n 's/^ID=//p' "$live" | head -n 1 | tr -d '[:space:]')
+		[[ "$live_id" =~ ^[0-9]+$ ]] || continue
+		[ -n "${module_ids[$live_id]:-}" ] || continue
+		[ "$live_base" = "${module_ids[$live_id]}" ] && continue
+		if [ -e "${live}.orp-disabled" ] && [ ! -L "${live}.orp-disabled" ]; then
+			rm -f "${live}.orp-disabled"
+		fi
+		mv -- "$live" "${live}.orp-disabled"
+		echo "disabled stale ${live_base} because module ID ${live_id} is published as ${module_ids[$live_id]}"
+	done < <(find -P "$cfg" -maxdepth 1 -type f -name 'Module*.conf' | sort)
 }
 
 # Names only. This does not open staged file contents. Any staged PortN

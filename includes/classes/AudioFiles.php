@@ -5,8 +5,15 @@
 
 class AudioFiles {
 
-    private $path = "/var/lib/openrepeater/sounds/";
+    private $path = "/var/www/openrepeater/sounds/";
     private $sound_dir = '/sounds/';
+
+	public static function installedLibrary($type) {
+		if ($type !== 'courtesy_tones' && $type !== 'identification') {
+			return '';
+		}
+		return '/var/www/openrepeater/sounds/' . $type;
+	}
 
 	public function __construct() {
 		$override = getenv('ORP_AUDIO_PATH');

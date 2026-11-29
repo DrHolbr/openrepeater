@@ -56,11 +56,11 @@ $config += $svx->build_rx(1);
 $config += $svx->build_tx(1);
 $config += $svx->build_logic_repeater('ORP_RepeaterLogic_Port1', 1);
 $config['GLOBAL'] += $svx->build_global();
-if (($config['TX_Port1']['PTT_TYPE'] ?? '') !== 'GPIO' || ($config['TX_Port1']['PTT_PIN'] ?? '') !== 'gpio18') {
-	fail('stored transmitter pin was not kept');
+if (($config['TX_Port1']['PTT_TYPE'] ?? '') !== 'GPIOD' || ($config['TX_Port1']['PTT_GPIOD_LINE'] ?? '') !== '18' || ($config['TX_Port1']['PTT_GPIOD_CHIP'] ?? '') !== '/dev/gpiochip0') {
+	fail('stored transmitter pin was not a GPIOD line');
 }
-if (($config['RX_Port1']['SQL_DET'] ?? '') !== 'GPIO' || ($config['RX_Port1']['GPIO_SQL_PIN'] ?? '') !== 'gpio17') {
-	fail('stored squelch pin was not kept');
+if (($config['RX_Port1']['SQL_DET'] ?? '') !== 'GPIOD' || ($config['RX_Port1']['SQL_GPIOD_LINE'] ?? '') !== '17') {
+	fail('stored squelch pin was not a GPIOD line');
 }
 $gpioBuilder = new SVXLink_GPIO(array(
 	array('gpio_num' => '18', 'direction' => 'out', 'active' => 'high'),
@@ -94,8 +94,9 @@ foreach (array(
 	'TX=TX_Port1',
 	'[RX_Port1]',
 	'[TX_Port1]',
-	'PTT_TYPE=GPIO',
-	'PTT_PIN=gpio18',
+	'PTT_TYPE=GPIOD',
+	'PTT_GPIOD_CHIP=/dev/gpiochip0',
+	'PTT_GPIOD_LINE=18',
 ) as $needle) {
 	if (strpos($confText, $needle) === false) {
 		fail('svxlink.conf is missing ' . $needle);
@@ -106,7 +107,10 @@ foreach (array('GPIO_OUT_HIGH', 'GPIO_OUT_LOW', 'GPIO_IN_HIGH', 'GPIO_IN_LOW', '
 		fail('gpio.conf content was written into svxlink.conf');
 	}
 }
-if (strpos($gpioText, 'GPIO_OUT_HIGH="gpio18"') === false) {
-	fail('gpio.conf did not keep the stored output');
+if (strpos($gpioText, 'GPIO_OUT_HIGH="gpio530"') === false) {
+	fail('gpio.conf did not translate BCM 18 to sysfs 530');
+}
+if (strpos($gpioText, 'gpio18') !== false) {
+	fail('gpio.conf still names BCM 18 as a sysfs id');
 }
 echo "ok: www-data staged svxlink.conf and gpio.conf as separate files\n";

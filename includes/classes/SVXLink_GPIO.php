@@ -3,6 +3,8 @@
 # SXVLink GPIO Config Class
 #####################################################################################################
 
+require_once __DIR__ . '/GpioMap.php';
+
 class SVXLink_GPIO {
 
     private $gpioArray;
@@ -52,14 +54,37 @@ class SVXLink_GPIO {
 	###############################################
 
 
+	private function sysfsToken($number, $active) {
+		$resolved = GpioMap::resolvePublish($number, $active);
+		if ($resolved['kind'] !== 'gpiod' || $resolved['sysfs'] === null) {
+			return '';
+		}
+		return 'gpio' . $resolved['sysfs'];
+	}
+
+	private function sysfsList($numbers, $active) {
+		$tokens = array();
+		foreach ($numbers as $number) {
+			$token = $this->sysfsToken($number, $active);
+			if ($token !== '') {
+				$tokens[] = $token;
+			}
+		}
+		return implode(' ', $tokens);
+	}
+
 	public function build_gpio_config() {
 		$this->process_gpio_pins();
-		
-		// Reformat arrays into space delminated lists of gpio pin numbers prefixed with 'gpio'
-		if (!empty($this->gpioInHighArray)) { $gpioInHighString = 'gpio'. implode(' gpio', $this->gpioInHighArray); } else { $gpioInHighString = ''; }
-		if (!empty($this->gpioInLowArray)) { $gpioInLowString = 'gpio'. implode(' gpio', $this->gpioInLowArray); } else { $gpioInLowString = ''; }
-		if (!empty($this->gpioOutHighArray)) { $gpioOutHighString = 'gpio'. implode(' gpio', $this->gpioOutHighArray); } else { $gpioOutHighString = ''; }
-		if (!empty($this->gpioOutLowArray)) { $gpioOutLowString = 'gpio'. implode(' gpio', $this->gpioOutLowArray); } else { $gpioOutLowString = ''; }
+
+		// gpioN in this file is the sysfs id the exporter writes to
+		// /sys/class/gpio/export. BCM n is soc_base+n (512+n on this Pi).
+		// A legacy MCP23017 id is that chip's live base plus (id-496), and
+		// only when a chip label contains mcp23017. The firmware expander
+		// is not that chip. A missing base is omitted rather than written raw.
+		$gpioInHighString = $this->sysfsList($this->gpioInHighArray, 'high');
+		$gpioInLowString = $this->sysfsList($this->gpioInLowArray, 'low');
+		$gpioOutHighString = $this->sysfsList($this->gpioOutHighArray, 'high');
+		$gpioOutLowString = $this->sysfsList($this->gpioOutLowArray, 'low');
 
 		$gpioConfigFile = '
 			###############################################################################

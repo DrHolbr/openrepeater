@@ -100,8 +100,17 @@ $settings = $Database->get_settings();
 	$updateFlage = $Database->get_update_flag();
 ?>
 
-<?php if (isset($_GET['publish_failed'])) { ?>
+<?php if (isset($_GET['ident_clip']) && preg_match('/^[A-Za-z0-9._()-]+\.wav$/', $_GET['ident_clip'])) { ?>
+	<div class="alert alert-error">Identification clip <?php echo htmlspecialchars($_GET['ident_clip'], ENT_QUOTES, 'UTF-8'); ?> is missing from the identification library. The configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['module_id']) && preg_match('/^[0-9]{1,4}$/', $_GET['module_id'])) { ?>
+	<div class="alert alert-error">Module ID <?php echo htmlspecialchars($_GET['module_id'], ENT_QUOTES, 'UTF-8'); ?> is used by more than one module. The configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['publish_failed'])) { ?>
 	<div class="alert alert-error">The repeater configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['gpio_expander_missing'])) {
+	$gpioPin = (isset($_GET['gpio_pin']) && preg_match('/^[0-9]{1,4}$/', $_GET['gpio_pin'])) ? $_GET['gpio_pin'] : '?';
+	$gpioExpander = (isset($_GET['gpio_expander']) && $_GET['gpio_expander'] === 'MCP23017') ? 'MCP23017' : 'MCP23017';
+?>
+	<div class="alert alert-error">GPIO pin <?php echo htmlspecialchars($gpioPin, ENT_QUOTES, 'UTF-8'); ?> needs the <?php echo $gpioExpander; ?> expander, and that chip is not attached. svxlink was not restarted.</div>
 <?php } elseif (isset($_GET['gpio_setup_failed'])) { ?>
 	<div class="alert alert-error">GPIO setup was refused. svxlink was not restarted.</div>
 <?php } ?>

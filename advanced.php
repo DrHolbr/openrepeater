@@ -128,7 +128,7 @@ switch ($settings['orp_Mode']) {
 							  </div>
 
 							<legend>Custom GPIO Config</legend>
-								  	<p>When defining your GPIO ports below, make sure to reference them in the correct locations above. Below they are just refer to by number (i.e. "22") and above they are prefixed with "gpio" (i.e. "gpio22").</p>
+								  	<p>This box is copied as written. A BCM line belongs in svxlink.conf as PTT_GPIOD_LINE or SQL_GPIOD_LINE on /dev/gpiochip0. A gpioN token in this box is a sysfs number, not a BCM number, and on a 6.x kernel it is not BCM N.</p>
 
 							  <div class="control-group">
 								  <div style="width: auto; margin-right: 10px;">

@@ -81,7 +81,7 @@ class TTS {
 	}
 
 	public static function find_pic02wave() {
-		return self::find_bin('pic02wave', ['/usr/bin/pic02wave', '/usr/local/bin/pic02wave']);
+		return self::find_bin('pico2wave', ['/usr/bin/pico2wave', '/usr/local/bin/pico2wave', '/usr/bin/pic02wave', '/usr/local/bin/pic02wave']);
 	}
 
 	public static function find_sox() {

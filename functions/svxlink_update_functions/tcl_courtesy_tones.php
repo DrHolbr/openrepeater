@@ -30,7 +30,7 @@ function playBeep() {
 function playCustomTone($filename) {
 	$playTone = '
 		proc send_rgr_sound {} {
-			playFile "/var/lib/openrepeater/sounds/courtesy_tones/'.$filename.'"
+			playFile "/usr/local/share/svxlink/sounds/courtesy_tones/'.$filename.'"
 			playSilence 200
 		}
 	';

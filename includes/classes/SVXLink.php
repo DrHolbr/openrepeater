@@ -3,6 +3,8 @@
 # SXVLink Config Class
 #####################################################################################################
 
+require_once __DIR__ . '/GpioMap.php';
+
 class SVXLink {
 
     private $settingsArray;
@@ -13,6 +15,7 @@ class SVXLink {
 	private $links = array();
 	private $orpFileHeader;
 	private $publishFailed = false;
+	private $moduleConflict = '';
 	private $identificationGate = false;
     private $web_path = '/var/www/openrepeater/';	
 
@@ -55,8 +58,24 @@ class SVXLink {
 
 	public function write_module_configs() {
 		$this->modulesListArray = array();
+		$seenIds = array();
+		foreach($this->modulesArray as $cur_mod) {
+			if (!($cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true')) {
+				continue;
+			}
+			$id = isset($cur_mod['svxlinkID']) ? (string)$cur_mod['svxlinkID'] : '';
+			$name = isset($cur_mod['svxlinkName']) ? (string)$cur_mod['svxlinkName'] : '';
+			if ($id !== '' && isset($seenIds[$id])) {
+				$this->moduleConflict = 'module ID '.$id.' is used by Module'.$seenIds[$id].' and Module'.$name;
+				$this->publishFailed = true;
+				return;
+			}
+			if ($id !== '') {
+				$seenIds[$id] = $name;
+			}
+		}
 		foreach($this->modulesArray as $cur_mod) { 
-			if ($cur_mod['moduleEnabled']==1) {
+			if ($cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true') {
 				$module_config_array = array();
 				
 				// Add Module name to array to output list in logic section
@@ -171,13 +190,28 @@ class SVXLink {
 				'SQL_HANGTIME' => '1000',
 			];
 
-		} else {
-			// COS Squelch Mode
+		} elseif ($this->settingsArray['rxTone']) {
 			$rx_array['RX_Port'.$curPort] += [
-				'SQL_DET' => $this->settingsArray['rxTone'] ? 'CTCSS' : 'GPIO',
-				'GPIO_SQL_PIN' => 'gpio' . $this->portsArray[$curPort]['rxGPIO'],
+				'SQL_DET' => 'CTCSS',
 				'SQL_HANGTIME' => '10',
 			];
+		} else {
+			$pin = isset($this->portsArray[$curPort]['rxGPIO']) ? $this->portsArray[$curPort]['rxGPIO'] : '';
+			$active = isset($this->portsArray[$curPort]['rxGPIO_active']) ? $this->portsArray[$curPort]['rxGPIO_active'] : 'high';
+			$resolved = GpioMap::resolvePublish($pin, $active);
+			if ($resolved['kind'] === 'gpiod') {
+				$rx_array['RX_Port'.$curPort] += [
+					'SQL_DET' => 'GPIOD',
+					'SQL_GPIOD_CHIP' => $resolved['chip'],
+					'SQL_GPIOD_LINE' => $resolved['line'],
+					'SQL_HANGTIME' => '10',
+				];
+			} else {
+				$rx_array['RX_Port'.$curPort] += [
+					'SQL_DET' => 'NONE',
+					'SQL_HANGTIME' => '10',
+				];
+			}
 		}
 
 		if ($this->settingsArray['rxTone']) {
@@ -200,8 +234,12 @@ class SVXLink {
 			'DTMF_DEC_TYPE' => 'INTERNAL',
 			'DTMF_MUTING' => '1',
 			'DTMF_HANGTIME' => '100',
-			'DTMF_SERIAL' => '/dev/ttyS0',
 		];
+		$decoder = isset($this->settingsArray['dtmfDecoder']) ? strtoupper((string)$this->settingsArray['dtmfDecoder']) : '';
+		if ($decoder === 'SERIAL') {
+			$rx_array['RX_Port'.$curPort]['DTMF_DEC_TYPE'] = 'SERIAL';
+			$rx_array['RX_Port'.$curPort]['DTMF_SERIAL'] = '/dev/ttyS0';
+		}
 	
 		return $rx_array;
 	}
@@ -215,22 +253,31 @@ class SVXLink {
 	public function build_tx($curPort) {
 		list($audioDevice, $audioChannel) = $this->audioDeviceParts($this->portsArray[$curPort]['txAudioDev']);
 	
-		$tx_array['TX_Port'.$curPort] = [
+		$pin = isset($this->portsArray[$curPort]['txGPIO']) ? $this->portsArray[$curPort]['txGPIO'] : '';
+		$active = isset($this->portsArray[$curPort]['txGPIO_active']) ? $this->portsArray[$curPort]['txGPIO_active'] : 'high';
+		$resolved = GpioMap::resolvePublish($pin, $active);
+		$ptt = array('PTT_TYPE' => 'NONE');
+		if ($resolved['kind'] === 'gpiod') {
+			$ptt = array(
+				'PTT_TYPE' => 'GPIOD',
+				'PTT_GPIOD_CHIP' => $resolved['chip'],
+				'PTT_GPIOD_LINE' => $resolved['line'],
+			);
+		}
+		$tx_array['TX_Port'.$curPort] = array_merge(array(
 			'TYPE' => 'Local',
 			'AUDIO_DEV' => $audioDevice,
 			'AUDIO_CHANNEL' => $audioChannel,
-			'PTT_TYPE' => 'GPIO',
-			'PTT_PORT' => 'GPIO',
-			'PTT_PIN' => 'gpio'.$this->portsArray[$curPort]['txGPIO'],
+		), $ptt, array(
 			'PTT_HANGTIME' => ($this->settingsArray['txTailValueSec'] * 1000),
 			'TIMEOUT' => '300',
 			'TX_DELAY' => '50',
-		];
+		));
 	
 		if ($this->settingsArray['txTone']) {
 			$tx_array['TX_Port'.$curPort] += [
 				'CTCSS_FQ' => $this->settingsArray['txTone'],
-				'CTCSS_LEVEL' => $this->settingsArray['txCtcssLevel'] ?: '9',
+				'CTCSS_LEVEL' => self::ctcssLevelDbfs(isset($this->settingsArray['txCtcssLevel']) ? $this->settingsArray['txCtcssLevel'] : ''),
 			];
 		}
 	
@@ -238,7 +285,7 @@ class SVXLink {
 			'PREEMPHASIS' => '0',
 			'DTMF_TONE_LENGTH' => '100',
 			'DTMF_TONE_SPACING' => '50',
-			'DTMF_TONE_PWR' => '-18',
+			'DTMF_DIGIT_PWR' => '-15',
 		];
 	
 		return $tx_array;
@@ -269,7 +316,7 @@ class SVXLink {
 		$logic_array[$logicName] += $this->identificationIntervalKeys();
 
 		$logic_array[$logicName] += [
-			'EVENT_HANDLER' => '/usr/share/svxlink/events.tcl',
+			'EVENT_HANDLER' => self::eventHandlerPath(),
 			'DEFAULT_LANG' => 'en_US',
 			'RGR_SOUND_DELAY' => '1',
 			'MACROS' => 'Macros',
@@ -330,7 +377,7 @@ class SVXLink {
 		$logic_array[$logicName] += $this->identificationIntervalKeys();
 
 		$logic_array[$logicName] += [
-			'EVENT_HANDLER' => '/usr/share/svxlink/events.tcl',
+			'EVENT_HANDLER' => self::eventHandlerPath(),
 			'DEFAULT_LANG' => 'en_US',
 			'RGR_SOUND_DELAY' => '1',
 			'MACROS' => 'Macros',
@@ -459,6 +506,33 @@ class SVXLink {
 
 	public function markPublishFailed() {
 		$this->publishFailed = true;
+	}
+
+	public function moduleConflict() {
+		return $this->moduleConflict;
+	}
+
+	public static function eventHandlerPath() {
+		return self::svxlinkPrefix() . '/share/svxlink/events.tcl';
+	}
+
+	public static function ctcssLevelDbfs($stored) {
+		$raw = trim((string)$stored);
+		if ($raw === '' || !is_numeric($raw)) {
+			return '-24';
+		}
+		$level = (float)$raw;
+		// 19.09 stored a 1–20 step. 26.05 CTCSS_LEVEL is dBFS and defaults to -24.
+		if ($level > 0) {
+			return '-24';
+		}
+		if ($level < -40) {
+			return '-40';
+		}
+		if ((int)$level == $level) {
+			return (string)(int)$level;
+		}
+		return rtrim(rtrim(sprintf('%.1f', $level), '0'), '.');
 	}
 
 	// Multiply a configured minute count by 60. This is arithmetic on the
@@ -613,6 +687,9 @@ class SVXLink {
 	}
 
 	public function write_config($data, $filename, $format = 'text') {
+		if ($this->publishFailed) {
+			return $this->publishFailure();
+		}
 		if ($this->identificationGate && count($this->identificationProblems()) > 0) {
 			return $this->publishFailure();
 		}

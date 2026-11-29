@@ -5,9 +5,9 @@ There is no bench mode and no functional-test mode. The UI rebuild reads the dat
 ## What a rebuild does
 
 1. `functions/svxlink_update.php` builds `svxlink.conf`, `gpio.conf`, and the logic files from the stored settings, ports, modules, identification, and courtesy tone.
-2. Receiver squelch and transmitter PTT come from the stored port rows. A COS port writes `SQL_DET=GPIO` and `GPIO_SQL_PIN`. A GPIO transmitter writes `PTT_TYPE=GPIO` and `PTT_PIN`. The rebuild does not replace those with `PTT_TYPE=NONE` or strip the GPIO lists.
+2. Receiver squelch and transmitter PTT come from the stored port rows. A BCM COS port writes `SQL_DET=GPIOD` with `SQL_GPIOD_CHIP` and `SQL_GPIOD_LINE`. A BCM transmitter writes `PTT_TYPE=GPIOD` with `PTT_GPIOD_CHIP` and `PTT_GPIOD_LINE`. The line is the BCM offset, not a sysfs number. An MCP23017 number is configured only when that chip is present.
 3. Each file keeps its own destination. `svxlink.conf` and `gpio.conf` are separate files under `/etc/svxlink`.
-4. GPIO setup runs `/usr/sbin/svxlink_gpio_down` and then `/usr/sbin/svxlink_gpio_up`. The helper executes those binaries. It does not source them. A missing file, a symlink, a non-executable, or a file not owned by root is refused, and the binary's exit code is returned.
+4. GPIOD lines do not need `svxlink_gpio_up` or `svxlink_gpio_down`. When an aux pin still needs a sysfs export, the helper runs the first root-owned non-writable script it finds in `/usr/local/sbin` or `/usr/sbin`. It does not source that script. A missing file, a symlink, a non-executable, a file not owned by root, or a group or world writable file is refused. A GPIO script failure does not block restart when no PTT or COS line depends on it. An absent MCP23017 used for PTT or COS stops the rebuild and names the pin.
 5. svxlink is then restarted. Enable, start, stop, and restart are accepted. Host reboot, host shutdown, and host halt are separate helper verbs. The dashboard reboot and shutdown buttons send those verbs only after an authenticated POST whose Origin and CSRF token match. A test harness prints the verdict and does not execute `shutdown` or `halt`.
 
 ## What stays

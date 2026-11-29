@@ -542,8 +542,12 @@ if grep -q 'GPIO_OUT_HIGH' "$cfg"; then
 	echo "FAIL: advanced textarea was copied into the root runtime" >&2
 	exit 1
 fi
-grep -q '^PTT_PIN=gpio498$' "$cfg"
-echo "ok: advanced text is stored and the stored PTT pin stays in the runtime"
+grep -q '^PTT_TYPE=NONE$' "$cfg"
+if grep -q 'gpio498' "$cfg"; then
+	echo "FAIL: the advanced textarea pin entered the shell runtime" >&2
+	exit 1
+fi
+echo "ok: advanced text is stored and the shell runtime stays PTT_TYPE=NONE"
 settings_after=$(sqlite3 "$db" "SELECT keyID || '=' || value FROM settings WHERE keyID NOT IN ('orp_Mode','txTailValueSec','repeaterDTMF_disable','repeaterDTMF_disable_pin','ID_Short_IntervalMin','ID_Short_Mode','courtesyMode','callSign') ORDER BY keyID;")
 # Restore replaced settings. Re-read the preserved rows from the restored backup snapshot by comparing users and ctcss.
 [ "$(sqlite3 "$db" "SELECT COUNT(*) FROM ctcss;")" = "50" ]

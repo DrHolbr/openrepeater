@@ -14,6 +14,7 @@ if [ "${ORP_PUBLISH_INNER:-}" = 1 ]; then
 	mkdir -p /var/lib/openrepeater/staged
 	mount --bind "$ORP_PUBLISH_LIVE/var/lib/openrepeater/staged" /var/lib/openrepeater/staged
 	setpriv --reuid=www-data --regid=www-data --init-groups -- \
+		env ORP_GPIO_SYSFS="$ORP_GPIO_SYSFS" \
 		php "$ROOT_DIR/upgrade/tests/publish_real_config_test.php" "$ROOT_DIR"
 	exit
 fi
@@ -47,8 +48,20 @@ sudo -n chmod 755 "$live/etc" "$live/etc/svxlink" \
 	"$live/var/backups" "$live/var/backups/orp-ui"
 sudo -n chown root:www-data "$live/var/lib/openrepeater/staged"
 sudo -n chmod 1770 "$live/var/lib/openrepeater/staged"
+sys="$tmp/sys"
+mkdir -p "$sys/gpiochip512" "$sys/gpiochip566"
+printf 'pinctrl-bcm2835\n' > "$sys/gpiochip512/label"
+printf '512\n' > "$sys/gpiochip512/base"
+printf '54\n' > "$sys/gpiochip512/ngpio"
+printf 'gpiochip0\n' > "$sys/gpiochip512/devname"
+printf 'raspberrypi-exp-gpio\n' > "$sys/gpiochip566/label"
+printf '566\n' > "$sys/gpiochip566/base"
+printf '8\n' > "$sys/gpiochip566/ngpio"
+printf 'gpiochip1\n' > "$sys/gpiochip566/devname"
+chmod -R a+rX "$sys"
+orp_fixture_traverse "$sys"
 
-sudo -n unshare --mount env ORP_PUBLISH_INNER=1 ORP_PUBLISH_LIVE="$live" \
+sudo -n unshare --mount env ORP_PUBLISH_INNER=1 ORP_PUBLISH_LIVE="$live" ORP_GPIO_SYSFS="$sys" \
 	bash "$ROOT_DIR/upgrade/tests/publish_real_config_test.sh"
 if [ -e "$live/etc/svxlink/svxlink.conf" ] || [ -e "$live/etc/svxlink/gpio.conf" ]; then
 	echo "FAIL: www-data wrote a root-owned svxlink directory" >&2
@@ -60,13 +73,13 @@ pub=$(sudo -n env ORP_BENCH_TEST_HARNESS=1 ORP_BENCH_HOSTNAME_FILE="$host" ORP_D
 printf '%s\n' "$pub" | grep -q '^published '
 conf=$(cat "$live/etc/svxlink/svxlink.conf")
 gpio=$(cat "$live/etc/svxlink/gpio.conf")
-for needle in '[GLOBAL]' 'LOGICS=ORP_RepeaterLogic_Port1' '[ORP_RepeaterLogic_Port1]' 'TYPE=Repeater' 'PTT_TYPE=GPIO' 'PTT_PIN=gpio18'; do
+for needle in '[GLOBAL]' 'LOGICS=ORP_RepeaterLogic_Port1' '[ORP_RepeaterLogic_Port1]' 'TYPE=Repeater' 'PTT_TYPE=GPIOD' 'PTT_GPIOD_LINE=18'; do
 	printf '%s\n' "$conf" | grep -q -F "$needle"
 done
 printf '%s\n' "$conf" | grep -q 'GPIO_OUT_HIGH' && {
 	echo "FAIL: gpio.conf content was installed into svxlink.conf" >&2
 	exit 1
 }
-printf '%s\n' "$gpio" | grep -q 'GPIO_OUT_HIGH="gpio18"'
+printf '%s\n' "$gpio" | grep -q 'GPIO_OUT_HIGH="gpio530"'
 echo "ok: root publish installs the www-data staged config into root-owned /etc/svxlink"
 echo "ok: svxlink.conf has GLOBAL, LOGICS, and the repeater logic section"
