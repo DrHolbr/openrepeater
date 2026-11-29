@@ -152,6 +152,10 @@ degraded_state_path() {
 finish_degraded_state() {
 	local dest dir token pin tmp
 	dest=$(degraded_state_path)
+	dir=$(dirname "$dest")
+	if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+		find "$dir" -maxdepth 1 -type f -name '.gpio-degraded.*' -exec rm -f -- {} +
+	fi
 	if [ -L "$dest" ]; then
 		echo "refused: ${dest} is a symbolic link" >&2
 		return 1

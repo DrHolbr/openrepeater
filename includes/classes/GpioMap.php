@@ -532,6 +532,7 @@ class GpioMap {
 		}
 		$functions = array();
 		$ptt = false;
+		$cos = false;
 		foreach (preg_split("/\r\n|\n|\r/", $body) as $line) {
 			if (preg_match('/^(PTT|COS|GPIO) ([0-9]+)$/', trim($line), $match) !== 1) {
 				continue;
@@ -540,6 +541,9 @@ class GpioMap {
 			if ($match[1] === 'PTT') {
 				$ptt = true;
 			}
+			if ($match[1] === 'COS') {
+				$cos = true;
+			}
 		}
 		if ($functions === array()) {
 			return '';
@@ -547,6 +551,9 @@ class GpioMap {
 		$text = 'Pi-Repeater board (MCP23017) not found: ' . implode(', ', array_keys($functions)) . ' disabled. Reattach the board and rebuild.';
 		if ($ptt) {
 			$text .= ' svxlink cannot transmit.';
+		}
+		if ($cos) {
+			$text .= ' squelch held closed.';
 		}
 		return '<div class="alert alert-error">' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '</div>';
 	}

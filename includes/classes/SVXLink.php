@@ -229,6 +229,16 @@ class SVXLink {
 					'SQL_GPIOD_LINE' => $resolved['line'],
 					'SQL_HANGTIME' => '10',
 				];
+			} elseif ($resolved['kind'] === 'absent_expander') {
+				// 26.05.2 has no SQL_DET=NONE. VOX_THRESH is a short, and
+				// 32767 is its maximum. Full-scale samples are below 1.0, so
+				// this threshold cannot open.
+				$rx_array['RX_Port'.$curPort] += [
+					'SQL_DET' => 'VOX',
+					'VOX_FILTER_DEPTH' => '150',
+					'VOX_THRESH' => '32767',
+					'SQL_HANGTIME' => '10',
+				];
 			} else {
 				$rx_array['RX_Port'.$curPort] += [
 					'SQL_DET' => 'NONE',

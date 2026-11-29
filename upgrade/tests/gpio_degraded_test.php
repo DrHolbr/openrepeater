@@ -80,6 +80,22 @@ $rx = $svx->build_rx(1);
 if (($rx['RX_Port1']['SQL_DET'] ?? '') !== 'GPIOD' || ($rx['RX_Port1']['SQL_GPIOD_LINE'] ?? '') !== '26') {
 	fail('BCM COS was not kept: ' . json_encode($rx['RX_Port1']));
 }
+$cosPorts = $ports;
+$cosPorts[1]['rxGPIO'] = '498';
+$cosPorts[1]['txGPIO'] = '18';
+$cosRows = GpioMap::degradedFunctions($cosPorts, array());
+$cosNames = array();
+foreach ($cosRows as $row) {
+	$cosNames[] = $row['function'] . ' ' . $row['pin'];
+}
+if ($cosNames !== array('COS 498')) {
+	fail('degraded COS functions were ' . implode(',', $cosNames));
+}
+$cosRx = (new SVXLink($settings, $cosPorts, array()))->build_rx(1);
+$cosSection = $cosRx['RX_Port1'];
+if (($cosSection['SQL_DET'] ?? '') !== 'VOX' || ($cosSection['VOX_THRESH'] ?? '') !== '32767' || isset($cosSection['SQL_GPIOD_LINE'])) {
+	fail('degraded COS was not a held-closed VOX: ' . json_encode($cosSection));
+}
 $sqlite = new SQLite3($db);
 $after = $sqlite->querySingle("SELECT rxGPIO || ',' || txGPIO || ',' || portLabel FROM ports WHERE portNum=1");
 $sqlite->close();
@@ -105,6 +121,11 @@ $html = GpioMap::degradedBannerHtml();
 if (strpos($html, 'Pi-Repeater board (MCP23017) not found: PTT, GPIO disabled. Reattach the board and rebuild.') === false
 	|| strpos($html, 'svxlink cannot transmit.') === false) {
 	fail('banner was ' . $html);
+}
+file_put_contents($note, "COS 498\n");
+$cosHtml = GpioMap::degradedBannerHtml();
+if (strpos($cosHtml, 'squelch held closed') === false) {
+	fail('COS banner was ' . $cosHtml);
 }
 echo "ok: a missing MCP23017 publishes PTT as NONE, keeps the database, and shows the banner\n";
 echo "ok: a present MCP23017 publishes the stored expander line\n";

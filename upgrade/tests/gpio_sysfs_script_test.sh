@@ -43,12 +43,14 @@ plant_chip "$mcp" gpiochip600 mcp mcp23017 600 16 gpiochip2
 ORP_GPIO_SYSFS="$sys" php "$ROOT_DIR/upgrade/tests/gpio_numbering_test.php"
 # The PHP test switches to the mcp tree itself. Re-run the script cases here.
 printf 'GPIO_IN_LOW="gpio26"\nGPIO_OUT_HIGH="gpio498"\n' > "$tmp/only498.conf"
+printf 'leftover\n' > "$tmp/.gpio-degraded.leftover"
 out=$(ORP_GPIO_DEGRADED="$tmp/degraded-missing" ORP_GPIO_SYSFS="$sys" ORP_GPIO_CONF="$tmp/only498.conf" "$setup" up 2>&1)
 printf '%s\n' "$out" | grep -q '^up$'
 printf '%s\n' "$out" | grep -q 'degraded: GPIO pin 498 needs the MCP23017 expander'
 [ "$(cat "$sys/gpio538/direction")" = "in" ]
 [ ! -e "$sys/gpio498" ]
 grep -q '^GPIO 498$' "$tmp/degraded-missing"
+[ ! -e "$tmp/.gpio-degraded.leftover" ]
 printf 'PTT 498\n' > "$tmp/degraded-present"
 printf 'GPIO_OUT_HIGH="gpio498"\n' > "$tmp/mcp.conf"
 printf 'GPIO_IN_LOW="gpio26"\nGPIO_OUT_HIGH="gpio18"\n' > "$tmp/bcm.conf"
