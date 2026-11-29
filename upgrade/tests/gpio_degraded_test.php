@@ -77,7 +77,7 @@ if (($section['PTT_TYPE'] ?? '') !== 'NONE' || isset($section['PTT_GPIOD_LINE'])
 	fail('degraded PTT was not NONE: ' . json_encode($section));
 }
 $rx = $svx->build_rx(1);
-if (($rx['RX_Port1']['SQL_DET'] ?? '') !== 'GPIOD' || ($rx['RX_Port1']['SQL_GPIOD_LINE'] ?? '') !== '26') {
+if (($rx['RX_Port1']['SQL_DET'] ?? '') !== 'GPIOD' || ($rx['RX_Port1']['SQL_GPIOD_LINE'] ?? '') !== '26' || ($rx['RX_Port1']['DEEMPHASIS'] ?? '') !== '1') {
 	fail('BCM COS was not kept: ' . json_encode($rx['RX_Port1']));
 }
 $cosPorts = $ports;
@@ -93,7 +93,7 @@ if ($cosNames !== array('COS 498')) {
 }
 $cosRx = (new SVXLink($settings, $cosPorts, array()))->build_rx(1);
 $cosSection = $cosRx['RX_Port1'];
-if (($cosSection['SQL_DET'] ?? '') !== 'VOX' || ($cosSection['VOX_THRESH'] ?? '') !== '32767' || isset($cosSection['SQL_GPIOD_LINE'])) {
+if (($cosSection['SQL_DET'] ?? '') !== 'VOX' || ($cosSection['VOX_THRESH'] ?? '') !== '32767' || ($cosSection['DEEMPHASIS'] ?? '') !== '0' || isset($cosSection['SQL_GPIOD_LINE'])) {
 	fail('degraded COS was not a held-closed VOX: ' . json_encode($cosSection));
 }
 $sqlite = new SQLite3($db);

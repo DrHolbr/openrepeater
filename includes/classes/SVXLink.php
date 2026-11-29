@@ -230,13 +230,19 @@ class SVXLink {
 					'SQL_HANGTIME' => '10',
 				];
 			} elseif ($resolved['kind'] === 'absent_expander') {
-				// 26.05.2 has no SQL_DET=NONE. VOX_THRESH is a short, and
-				// 32767 is its maximum. Full-scale samples are below 1.0, so
-				// this threshold cannot open.
+				// 26.05.2 has no SQL_DET=NONE. VOX_THRESH is a short and
+				// 32767 is its maximum: the window must average 1.07 squared
+				// full scale. Deemphasis feeds the squelch with +12 dB
+				// (Emphasis.h outputGain), so a clipped low tone or a pinned DC
+				// input opens it. DEEMPHASIS=0 leaves only the 48k->16k
+				// decimator, whose |h| sum is 1.79, so the peak is 3.2 squared
+				// full scale and the window cannot reach 10.7.
+				// This key is set before the shared block, so += keeps it.
 				$rx_array['RX_Port'.$curPort] += [
 					'SQL_DET' => 'VOX',
 					'VOX_FILTER_DEPTH' => '150',
 					'VOX_THRESH' => '32767',
+					'DEEMPHASIS' => '0',
 					'SQL_HANGTIME' => '10',
 				];
 			} else {
