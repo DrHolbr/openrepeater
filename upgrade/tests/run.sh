@@ -1,6 +1,15 @@
 #!/bin/bash
 # Cloud verification harness. Does not talk to the bench Pi or start a radio.
+#
+# Usage: run this as the pi (or other unprivileged) user, with sudo available
+# for the tests that need root. Do not run the suite as uid 0. A root shell
+# makes the courtesy, gpio_up, and anchor checks look at the wrong owner.
 set -euo pipefail
+
+if [ "$(id -u)" -eq 0 ]; then
+	echo "refused: upgrade/tests/run.sh must be run as the pi user, not root. Tests that need root call sudo." >&2
+	exit 1
+fi
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT_DIR"

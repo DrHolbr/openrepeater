@@ -132,7 +132,7 @@ export ORP_BENCH_PREVIEW="$preview"
 export ORP_COMMAND_LOG="$cmdlog"
 export PATH="$bindir:$PATH"
 
-php -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$serverlog" 2>&1 &
+php -d "session.save_path=$(orp_php_session_save_path)" -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$serverlog" 2>&1 &
 server=$!
 
 ready=0

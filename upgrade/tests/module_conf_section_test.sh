@@ -147,8 +147,14 @@ echo "ok: plugin_so refuses an NSS compat line"
 printf '%s\n' 'root:x:0:' 'audio:x:50:' > "$tmp/group"
 plugin_case fail
 echo "ok: plugin_so refuses a memberless group that is not staff"
-printf '%s\n' 'passwd: files systemd' 'group: files' > "$tmp/nsswitch"
+printf '%s\n' 'passwd: files' 'group: files systemd' 'initgroups: files' > "$tmp/nsswitch"
 printf '%s\n' 'root:x:0:' 'staff:x:50:' > "$tmp/group"
+plugin_case pass
+echo "ok: plugin_so accepts group files systemd with files-only initgroups"
+printf '%s\n' 'passwd: files' 'group: files' 'initgroups: files ldap' > "$tmp/nsswitch"
+plugin_case fail
+echo "ok: plugin_so refuses initgroups with a non-files source"
+printf '%s\n' 'passwd: files systemd' 'group: files' > "$tmp/nsswitch"
 plugin_case fail
 echo "ok: plugin_so refuses nsswitch sources other than files"
 printf '%s\n' 'passwd: files' 'group: files' > "$tmp/nsswitch"

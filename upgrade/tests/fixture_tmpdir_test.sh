@@ -113,6 +113,22 @@ set -e
 grep -q 'outside the fixture' "$walk_parent/traverse-outside.txt"
 rm -rf "$walk_parent"
 echo "ok: fixture traverse does not chmod the temp parent"
+sentinel=$(mktemp)
+chmod 400 "$sentinel"
+sentinel_mode=$(stat -c %a "$sentinel")
+trap 'rm -rf "$mine" "$target"; rm -f "$sentinel"' EXIT
+link_box=$(ORP_TEST_TMPDIR="$mine" orp_mktemp_dir)
+ln -s "$sentinel" "$link_box/host-file"
+mkdir -p "$link_box/nested"
+ln -s "$sentinel" "$link_box/nested/host-file"
+ORP_TEST_TMPDIR="$mine" orp_cleanup_fixture "$link_box"
+if [ "$(stat -c %a "$sentinel")" != "$sentinel_mode" ] || [ ! -f "$sentinel" ]; then
+	echo "FAIL: fixture cleanup changed the mode of a file outside the fixture" >&2
+	stat -c '%a %n' "$sentinel" >&2 || true
+	exit 1
+fi
+rm -f "$sentinel"
+echo "ok: fixture cleanup does not chmod through a symlink"
 set +e
 unset_out=$(env -u ORP_TEST_TMPDIR bash "$ROOT_DIR/upgrade/tests/run.sh" 2>&1)
 unset_rc=$?

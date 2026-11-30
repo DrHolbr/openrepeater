@@ -226,7 +226,9 @@ orp_cleanup_fixture() {
 				;;
 		esac
 		if [ -d "$path" ] && [ ! -L "$path" ]; then
-			find -P "$path" -xdev -exec chmod u+w {} + 2>/dev/null || true
+			# Directories only, and do not follow symlinks. chmod -R and
+			# find without -type d change the mode of the symlink target.
+			find -P "$path" -xdev -type d ! -perm -u+w -exec chmod u+w {} + 2>/dev/null || true
 		fi
 		rm -rf "$path"
 	done
@@ -241,6 +243,28 @@ orp_require_fixture_space() {
 	if [ -z "$kib" ] || [ "$kib" -lt 524288 ]; then
 		echo "refused: fixture directory ${root} has ${kib:-0} KiB free, less than 512 MiB. Set ORP_TEST_TMPDIR to an existing absolute directory on a filesystem with at least 512 MiB free, owned by you or root and not a symlink. The installer 512 MiB guard was not changed." >&2
 		return 2
+	fi
+}
+
+# PHP's built-in server writes sessions here instead of /var/lib/php/sessions.
+orp_php_session_save_path() {
+	local root dir
+	root=$(orp_fixture_root) || return $?
+	dir="$root/sessions"
+	if [ ! -d "$dir" ]; then
+		mkdir -p "$dir"
+		chmod 700 "$dir"
+	fi
+	printf '%s' "$dir"
+}
+
+# Listing of the host session directory, so a test can prove it did not write there.
+orp_host_php_sessions_snapshot() {
+	local dest=$1
+	if [ -d /var/lib/php/sessions ]; then
+		sudo -n find /var/lib/php/sessions -xdev -printf '%p %m\n' 2>/dev/null | LC_ALL=C sort > "$dest"
+	else
+		: > "$dest"
 	fi
 }
 

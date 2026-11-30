@@ -30,7 +30,9 @@ export ORP_FLAG_STORE=sqlite
 export ORP_BENCH_MARKER="/no/such/orp-bench-mode"
 export ORP_BENCH_HOSTNAME_FILE="/no/such-orp-hostname"
 port=8766
-php -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$work/server.log" 2>&1 &
+host_sess_before=$(mktemp)
+orp_host_php_sessions_snapshot "$host_sess_before"
+php -d "session.save_path=$(orp_php_session_save_path)" -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$work/server.log" 2>&1 &
 server=$!
 cleanup() {
 	kill "$server" >/dev/null 2>&1 || true
@@ -119,5 +121,14 @@ if contains 'Please login' "$dash"; then
 	exit 1
 fi
 echo "ok: valid login sets a session that can open protected pages"
-rm -f "$bad_jar" "$jar" "$unknown_jar"
+host_sess_after=$(mktemp)
+orp_host_php_sessions_snapshot "$host_sess_after"
+if ! cmp -s "$host_sess_before" "$host_sess_after"; then
+	echo "FAIL: php wrote a session outside the fixture" >&2
+	diff -u "$host_sess_before" "$host_sess_after" >&2 || true
+	exit 1
+fi
+find "$(orp_php_session_save_path)" -xdev -type f | grep -q .
+echo "ok: php sessions stayed inside the fixture"
+rm -f "$bad_jar" "$jar" "$unknown_jar" "$host_sess_before" "$host_sess_after"
 echo "login session checks passed"

@@ -1659,10 +1659,12 @@ def plugin_so(name):
     # line named staff with an empty member field and no account using that
     # gid as a primary gid. Any other memberless group is refused. Every
     # line with the gid is counted, so a duplicate gid line is not ignored.
-    # A '+' or '-' NSS compat line, or an nsswitch.conf passwd/group source
-    # other than files (ldap, sss, systemd, userdb, compat), refuses the
-    # group-writable ancestor. Symlinks, a non-root owner, and world-writable
-    # directories are refused at every level.
+    # A '+' or '-' NSS compat line refuses the group-writable ancestor.
+    # passwd must be files only. group may be "files" or "files systemd"
+    # (Debian/Trixie), and no other source. initgroups, when present, must
+    # be files only; ldap, sss, userdb, or compat there is fail-closed.
+    # Symlinks, a non-root owner, and world-writable directories are refused
+    # at every level.
     def account_files():
         group_path = "/etc/group"
         passwd_path = "/etc/passwd"
@@ -1689,13 +1691,16 @@ def plugin_so(name):
                 continue
             key, _, rest = line.partition(":")
             key = key.strip()
-            if key not in ("passwd", "group"):
+            if key not in ("passwd", "group", "initgroups"):
                 continue
             sources = [tok for tok in rest.split() if not tok.startswith("[")]
-            if sources != ["files"]:
+            if key == "group":
+                if sources not in (["files"], ["files", "systemd"]):
+                    return False
+            elif sources != ["files"]:
                 return False
             seen.add(key)
-        return seen == {"passwd", "group"}
+        return "passwd" in seen and "group" in seen
     def compat_line(lines):
         if lines is None:
             return True

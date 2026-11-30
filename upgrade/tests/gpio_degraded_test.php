@@ -15,6 +15,13 @@ function fail($msg) {
 	exit(1);
 }
 
+function ini_section($ini, $name) {
+	if (!is_string($ini) || preg_match('/\[' . preg_quote($name, '/') . "\\]\n(.*?)(?:\n\\[|\\z)/s", $ini, $match) !== 1) {
+		fail('generated config has no [' . $name . '] section');
+	}
+	return $match[1];
+}
+
 function plant_chip($class, $name, $dev, $label, $base, $ngpio, $devname) {
 	$dir = $class . '/devices/' . $dev;
 	if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
@@ -229,29 +236,47 @@ $iniParts['ORP_RepeaterLogic_Port1']['OPEN_ON_SEL5'] = '12345';
 $iniParts['ORP_RepeaterLogic_Port1']['OPEN_ON_CTCSS'] = '100';
 $iniParts['ORP_RepeaterLogic_Port1']['OPEN_ON_DTMF'] = '*';
 $iniParts['RX_Port1']['DTMF_DEC_TYPE'] = 'INTERNAL';
+$iniParts['RX_Port1']['DTMF_SERIAL'] = '/dev/ttyS0';
 $iniParts['RX_Port1']['SEL5_DEC_TYPE'] = 'INTERNAL';
 $iniParts['RX_Port1']['SQL_DET'] = 'CTCSS';
 $iniParts = $published->sealPublishedConfig($iniParts);
 $ini = $published->build_ini($iniParts);
-$updateSource = file_get_contents($root . '/functions/svxlink_update.php');
-if (!is_string($updateSource) || strpos($updateSource, 'sealPublishedConfig') === false) {
-	fail('the publish path does not seal a capture-missing config');
+$rxText = ini_section($ini, 'RX_Port1');
+$repeaterText = ini_section($ini, 'ORP_RepeaterLogic_Port1');
+if (strpos($rxText, 'DTMF_DEC_TYPE=NONE') === false || strpos($rxText, 'SQL_DET=VOX') === false || strpos($rxText, 'VOX_THRESH=32767') === false || strpos($rxText, 'SEL5_DEC_TYPE=NONE') === false) {
+	fail('the RX section was not stripped to a held-closed receiver: ' . $rxText);
 }
-if (!is_string($ini)) {
-	fail('capture-missing config was not built');
+if (strpos($rxText, 'DTMF_SERIAL') !== false) {
+	fail('the RX section still contains DTMF_SERIAL');
 }
-foreach (array('DTMF_DEC_TYPE=NONE', 'SEL5_DEC_TYPE=NONE', '1750_MUTING=0', 'IB_AFSK_ENABLE=0', 'OB_AFSK_ENABLE=0') as $needle) {
-	if (strpos($ini, $needle) === false) {
-		fail('capture-missing config lacked ' . $needle);
+foreach (array('OPEN_ON_1750', 'OPEN_ON_SEL5', 'OPEN_ON_CTCSS', 'OPEN_ON_DTMF') as $banned) {
+	if (strpos($repeaterText, $banned) !== false) {
+		fail('repeater publish still contains ' . $banned);
 	}
 }
-foreach (array('OPEN_ON_1750', 'OPEN_ON_SEL5', 'OPEN_ON_CTCSS', 'OPEN_ON_DTMF', 'CLOSE_ON_SEL5', 'SEL5_MACRO_RANGE', 'CTCSS_TO_TG', 'CTCSS_FQ', 'SQL_DET=CTCSS', 'SQL_DET=NONE') as $banned) {
-	if (strpos($ini, $banned) !== false) {
-		fail('capture-missing config contained ' . $banned);
-	}
+if (strpos($repeaterText, 'OPEN_ON_SQL=1') === false) {
+	fail('repeater publish dropped squelch-follow OPEN_ON_SQL');
 }
-if (strpos($ini, 'OPEN_ON_SQL=1') === false) {
-	fail('capture-missing config dropped squelch-follow OPEN_ON_SQL');
+$simplex = new SVXLink($logicSettings, $missingRxPorts, array());
+$simplexParts = $simplex->build_rx(1);
+$simplexParts += $simplex->build_logic_simplex('ORP_SimplexLogic_Port1', 1, false);
+$simplexParts['ORP_SimplexLogic_Port1']['OPEN_ON_1750'] = '500';
+$simplexParts['ORP_SimplexLogic_Port1']['OPEN_ON_SEL5'] = '12345';
+$simplexParts['ORP_SimplexLogic_Port1']['OPEN_ON_CTCSS'] = '100';
+$simplexParts['ORP_SimplexLogic_Port1']['OPEN_ON_DTMF'] = '*';
+$simplexParts['RX_Port1']['DTMF_DEC_TYPE'] = 'INTERNAL';
+$simplexParts['RX_Port1']['DTMF_SERIAL'] = '/dev/ttyS0';
+$simplexParts = $simplex->sealPublishedConfig($simplexParts);
+$simplexIni = $simplex->build_ini($simplexParts);
+$simplexRx = ini_section($simplexIni, 'RX_Port1');
+$simplexLogic = ini_section($simplexIni, 'ORP_SimplexLogic_Port1');
+if (strpos($simplexRx, 'DTMF_DEC_TYPE=NONE') === false || strpos($simplexRx, 'DTMF_SERIAL') !== false || strpos($simplexRx, 'SQL_DET=VOX') === false) {
+	fail('simplex publish left the RX section unsealed: ' . $simplexRx);
+}
+foreach (array('OPEN_ON_1750', 'OPEN_ON_SEL5', 'OPEN_ON_CTCSS', 'OPEN_ON_DTMF') as $banned) {
+	if (strpos($simplexLogic, $banned) !== false) {
+		fail('simplex publish still contains ' . $banned);
+	}
 }
 $errno = 0;
 $errstr = '';

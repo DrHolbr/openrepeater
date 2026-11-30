@@ -46,7 +46,9 @@ export ORP_BENCH_MARKER="$tmp/no-bench-marker"
 export ORP_BENCH_HOSTNAME_FILE="$hostfile"
 export ORP_HELPER_STUB=1
 export ORP_HELPER_LOG="$log"
-php -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$tmp/server.log" 2>&1 &
+host_sess_before=$(mktemp)
+orp_host_php_sessions_snapshot "$host_sess_before"
+php -d "session.save_path=$(orp_php_session_save_path)" -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$tmp/server.log" 2>&1 &
 server=$!
 ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
@@ -83,6 +85,14 @@ code=$(curl -s -o "$tmp/random.body" -w '%{http_code}' \
 [ ! -s "$log" ]
 [ "$(callsign)" = "TEST" ]
 echo "ok: a random session cookie is 401 before the helper"
+host_sess_after=$(mktemp)
+orp_host_php_sessions_snapshot "$host_sess_after"
+if ! cmp -s "$host_sess_before" "$host_sess_after"; then
+	echo "FAIL: a fixed session id was written outside the fixture" >&2
+	diff -u "$host_sess_before" "$host_sess_after" >&2 || true
+	exit 1
+fi
+echo "ok: the fixed session id was not written outside the fixture"
 
 login_page=$(curl -s -c "$jar" -b "$jar" "$base/login.php")
 login_token=$(http_token "$login_page")

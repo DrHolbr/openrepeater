@@ -12,18 +12,14 @@ for bin in /usr/local/bin/svxlink /usr/bin/svxlink; do
 		svxlink=$bin
 	fi
 done
-if [ -z "$svxlink" ]; then
-	echo "ok: svxlink is not installed; UDP DTMF TX check skipped"
-	exit 0
-fi
-
 work=$(mktemp -d)
 pid=""
 trap 'if [ -n "${pid:-}" ]; then kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true; fi; rm -rf "$work"' EXIT
-mkdir -p "$work/asound"
+mkdir -p "$work/asound" "$work/svxlink.d"
 printf ' 0 [Headphones     ]: test - test\n                      test\n' > "$work/asound/cards"
-printf '00-00: test : test : playback 1\n' > "$work/asound/pcm"
-ORP_PROC_ASOUND="$work/asound" php - "$ROOT_DIR" "$work/svxlink.conf" <<'PHP'
+# No playback stream, so the published TX is the UDP stand-in and PTT stays NONE.
+: > "$work/asound/pcm"
+cat > "$work/gen.php" <<'PHP'
 <?php
 $root = $argv[1];
 $dest = $argv[2];
@@ -63,6 +59,19 @@ if (!is_string($ini) || strpos($ini, 'DTMF_DEC_TYPE=NONE') === false || strpos($
 }
 file_put_contents($dest, $ini);
 PHP
+ORP_PROC_ASOUND="$work/asound" php "$work/gen.php" "$ROOT_DIR" "$work/svxlink.conf"
+if grep -q '^AUDIO_DEV=alsa' "$work/svxlink.conf"; then
+	echo "FAIL: the DTMF check would open a real sound device" >&2
+	exit 1
+fi
+if ! grep -q '^DTMF_DEC_TYPE=NONE$' "$work/svxlink.conf" || ! grep -q '^PTT_TYPE=NONE$' "$work/svxlink.conf" || grep -q '^OPEN_ON_DTMF' "$work/svxlink.conf"; then
+	echo "FAIL: capture-missing publish left DTMF or an OPEN_ON key enabled" >&2
+	exit 1
+fi
+if [ -z "$svxlink" ]; then
+	echo "SKIP: svxlink is not on PATH or in /usr/bin or /usr/local/bin. The UDP DTMF transmit check did not run." >&2
+	exit 0
+fi
 
 run_dtmf() {
 	local conf=$1

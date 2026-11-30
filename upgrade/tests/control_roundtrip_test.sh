@@ -72,7 +72,7 @@ export ORP_HELPER_STUB=1
 export ORP_HELPER_LOG="$helper_log"
 export ORP_ROOT="$live"
 export ORP_HELPER_BIN="$ROOT_DIR/install/scripts/orp_helper"
-php -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$tmp/server.log" 2>&1 &
+php -d "session.save_path=$(orp_php_session_save_path)" -S 127.0.0.1:${port} -t "$ROOT_DIR" >"$tmp/server.log" 2>&1 &
 server=$!
 ready=0
 for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
