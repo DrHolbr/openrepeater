@@ -21,12 +21,19 @@ class GpioMap {
 
 	public static function classifyNumber($number) {
 		$digits = (string) $number;
+		$empty = array(
+			'class' => 'unresolved',
+			'bcm' => null,
+			'physical_pin' => null,
+			'chip_candidate' => null,
+			'line_offset_candidate' => null,
+			'expander_pin' => null,
+			'support_state' => 'unresolved-evidence-gap',
+			'activation' => 'not-applied',
+			'evidence' => 'The stored value is not a decimal GPIO number. No line is requested.',
+		);
 		if ($digits === '' || !ctype_digit($digits)) {
-			return array(
-				'class' => 'unresolved',
-				'bcm' => null,
-				'physical_pin' => null,
-			);
+			return $empty;
 		}
 		$n = (int) $digits;
 		$map = self::headerMap();
@@ -35,12 +42,52 @@ class GpioMap {
 				'class' => 'bcm_header_candidate',
 				'bcm' => $n,
 				'physical_pin' => $map[$n],
+				// gpiochip0 on the Pi 3B+ SoC is pinctrl-bcm2835. The line
+				// offset equals the BCM number. This is not a reading from
+				// the running Pi and it is not a command to drive the line.
+				'chip_candidate' => 'gpiochip0',
+				'line_offset_candidate' => $n,
+				'expander_pin' => null,
+				'support_state' => 'header-candidate-not-driven',
+				'activation' => 'not-applied',
+				'evidence' => 'BCM ' . $n . ' is header pin ' . $map[$n] . ' and gpiochip0 line ' . $n . '. Not driven.',
+			);
+		}
+		if ($n >= 496 && $n <= 511) {
+			$offset = $n - 496;
+			$pin = null;
+			if ($offset <= 7) {
+				$pin = 'GPA' . $offset;
+			}
+			$evidence = 'If the old kernel gpio base was 496, this is MCP23017 line offset ' . $offset . '.';
+			if ($pin !== null) {
+				$evidence .= ' The ICS manual names ' . $n . ' as ' . $pin . '.';
+			} else {
+				$evidence .= ' The ICS manual does not name the MCP23017 pin for ' . $n . '.';
+			}
+			$evidence .= ' It is not a BCM number. orp-test has no MCP23017, so the line is not present. Activation is not applied.';
+			return array(
+				'class' => 'conditional_mcp23017_offset',
+				'bcm' => null,
+				'physical_pin' => null,
+				'chip_candidate' => 'mcp23017-if-base-496',
+				'line_offset_candidate' => $offset,
+				'expander_pin' => $pin,
+				'support_state' => 'conditional-expander-chip-absent',
+				'activation' => 'not-applied',
+				'evidence' => $evidence,
 			);
 		}
 		return array(
-			'class' => 'unresolved_sysfs_number',
+			'class' => 'unresolved_evidence_gap',
 			'bcm' => null,
 			'physical_pin' => null,
+			'chip_candidate' => null,
+			'line_offset_candidate' => null,
+			'expander_pin' => null,
+			'support_state' => 'unresolved-evidence-gap',
+			'activation' => 'not-applied',
+			'evidence' => 'No board document in this tree assigns ' . $n . ' to a BCM line or a conditional expander offset. Activation is not applied.',
 		);
 	}
 
@@ -67,9 +114,30 @@ class GpioMap {
 			'physical_pin' => $class['physical_pin'],
 			'libgpiod_chip' => null,
 			'libgpiod_offset' => null,
+			'chip_candidate' => $class['chip_candidate'],
+			'line_offset_candidate' => $class['line_offset_candidate'],
+			'expander_pin' => $class['expander_pin'],
+			'support_state' => $class['support_state'],
+			'activation' => 'not-applied',
+			'output_supported' => false,
 			'drivable' => false,
-			'note' => $note,
+			'note' => $note . ' ' . $class['evidence'],
 		);
+	}
+
+	public static function typedConfigLine($row) {
+		$number = (string) $row['stored_number'];
+		if ($row['class'] === 'bcm_header_candidate') {
+			return '# not-applied gpiochip0 line ' . $row['line_offset_candidate']
+				. ' direction ' . $row['direction']
+				. ' active ' . $row['preset_active'];
+		}
+		if ($row['class'] === 'conditional_mcp23017_offset') {
+			return '# not-applied stored ' . $number
+				. ' conditional MCP23017 offset ' . $row['line_offset_candidate']
+				. ' if base 496; chip absent; not a BCM number';
+		}
+		return '# not-applied stored ' . $number . ' unresolved; activation not applied';
 	}
 
 	public static function fromDefinitions($definitions) {
@@ -224,6 +292,379 @@ class GpioMap {
 
 	public static function allowsRequestMethod($method) {
 		return strtoupper((string) $method) === 'GET';
+	}
+
+	public static function sysfsRoot() {
+		$env = getenv('ORP_GPIO_SYSFS');
+		if (is_string($env) && $env !== '' && $env[0] === '/' && strpos($env, "\0") === false && strpos($env, '..') === false) {
+			return rtrim($env, '/');
+		}
+		return '/sys/class/gpio';
+	}
+
+	private static function readChipFile($path) {
+		if (!is_file($path) || is_link($path)) {
+			return '';
+		}
+		$text = file_get_contents($path);
+		if (!is_string($text)) {
+			return '';
+		}
+		$text = trim($text);
+		if ($text === '' || strlen($text) > 128 || strpos($text, "\n") !== false || strpos($text, "\0") !== false) {
+			return '';
+		}
+		return $text;
+	}
+
+	public static function scanChips($root = null) {
+		if (!is_string($root) || $root === '') {
+			$root = self::sysfsRoot();
+		}
+		$chips = array();
+		if (!is_dir($root) || is_link($root)) {
+			return $chips;
+		}
+		$dirs = glob($root . '/gpiochip*', GLOB_ONLYDIR);
+		if (!is_array($dirs)) {
+			return $chips;
+		}
+		foreach ($dirs as $dir) {
+			// gpiochipN is a symlink into the device tree on a real Pi, and an
+			// exported gpioN is too. This scan only reads the chip. The
+			// directory symlink is followed; a symlink for label, base, or
+			// devname itself is still refused by readChipFile.
+			if (is_link($dir) && realpath($dir) === false) {
+				continue;
+			}
+			$baseName = basename($dir);
+			if (!preg_match('/^gpiochip[0-9]+$/', $baseName)) {
+				continue;
+			}
+			$baseText = self::readChipFile($dir . '/base');
+			$devname = self::readChipFile($dir . '/devname');
+			if (!preg_match('/^gpiochip[0-9]+$/', $devname)) {
+				$devname = '';
+			}
+			$chips[] = array(
+				'label' => self::readChipFile($dir . '/label'),
+				'base' => ctype_digit($baseText) ? (int) $baseText : null,
+				'devname' => $devname,
+			);
+		}
+		return $chips;
+	}
+
+	public static function socChip($chips) {
+		foreach ($chips as $chip) {
+			if (preg_match('/bcm2835|bcm2711|bcm2712|pinctrl-bcm|pinctrl-rp1/i', $chip['label'])) {
+				return $chip;
+			}
+		}
+		return null;
+	}
+
+	public static function expanderChip($chips) {
+		foreach ($chips as $chip) {
+			if (preg_match('/mcp23017/i', $chip['label'])) {
+				return $chip;
+			}
+		}
+		return null;
+	}
+
+	public static function lineToken($offset, $active) {
+		$line = (string) (int) $offset;
+		if (strtolower((string) $active) === 'low') {
+			return '!' . $line;
+		}
+		return $line;
+	}
+
+	// Stored numbers are BCM 0-27 or the legacy MCP23017 sysfs range 496-511.
+	// Trixie 6.x gpiochip0 base is 512, so BCM 26 is sysfs 538 and must not be
+	// written as gpio26. SvxLink 26.05 opens the line itself when the type is GPIOD.
+	public static function resolvePublish($number, $active = 'high', $chips = null) {
+		if (is_string($number)) {
+			$number = trim($number);
+		}
+		if (!is_array($chips)) {
+			$chips = self::scanChips();
+		}
+		$class = self::classifyNumber($number);
+		if ($class['class'] === 'bcm_header_candidate') {
+			$soc = self::socChip($chips);
+			$chipPath = ($soc && $soc['devname'] !== '') ? '/dev/' . $soc['devname'] : '/dev/gpiochip0';
+			$base = ($soc && $soc['base'] !== null) ? $soc['base'] : null;
+			return array(
+				'kind' => 'gpiod',
+				'space' => 'bcm',
+				'chip' => $chipPath,
+				'line' => self::lineToken($class['line_offset_candidate'], $active),
+				'offset' => $class['line_offset_candidate'],
+				'sysfs' => $base === null ? null : $base + $class['line_offset_candidate'],
+				'pin' => (string) (int) $number,
+			);
+		}
+		if ($class['class'] === 'conditional_mcp23017_offset') {
+			$expander = self::expanderChip($chips);
+			if ($expander === null || $expander['devname'] === '') {
+				return array(
+					'kind' => 'absent_expander',
+					'space' => 'legacy_sysfs_base_496',
+					'pin' => (string) (int) $number,
+					'expander' => 'MCP23017',
+					'offset' => $class['line_offset_candidate'],
+					'expander_pin' => $class['expander_pin'],
+				);
+			}
+			$base = $expander['base'];
+			return array(
+				'kind' => 'gpiod',
+				'space' => 'mcp23017',
+				'chip' => '/dev/' . $expander['devname'],
+				'line' => self::lineToken($class['line_offset_candidate'], $active),
+				'offset' => $class['line_offset_candidate'],
+				'sysfs' => $base === null ? null : $base + $class['line_offset_candidate'],
+				'pin' => (string) (int) $number,
+				'expander' => 'MCP23017',
+			);
+		}
+		if ($number === null || $number === '') {
+			return array('kind' => 'empty');
+		}
+		return array(
+			'kind' => 'unresolved',
+			'space' => 'unknown',
+			'pin' => (string) $number,
+		);
+	}
+
+	public static function degradedStateBody($rows) {
+		if (!is_array($rows) || $rows === array()) {
+			return '';
+		}
+		$lines = array();
+		foreach ($rows as $row) {
+			if (!is_array($row)) {
+				continue;
+			}
+			$fn = isset($row['function']) ? (string) $row['function'] : '';
+			$pin = isset($row['pin']) ? (string) $row['pin'] : '';
+			if ($fn === 'COS' && $pin === 'held') {
+				$lines[] = 'COS held';
+				continue;
+			}
+			if (!preg_match('/^(PTT|COS|GPIO)$/', $fn) || !preg_match('/^[0-9]+$/', $pin)) {
+				continue;
+			}
+			$lines[] = $fn . ' ' . $pin;
+		}
+		if ($lines === array()) {
+			return '';
+		}
+		return implode("\n", $lines) . "\n";
+	}
+
+	public static function degradedStatePath() {
+		$override = getenv('ORP_GPIO_DEGRADED');
+		if (is_string($override) && $override !== '' && $override[0] === '/' && strpos($override, '..') === false) {
+			return $override;
+		}
+		$root = getenv('ORP_ROOT');
+		$rel = '/var/lib/openrepeater/gpio-degraded';
+		if (is_string($root) && $root !== '' && $root[0] === '/' && $root !== '/' && strpos($root, '..') === false) {
+			return rtrim($root, '/') . $rel;
+		}
+		return $rel;
+	}
+
+	public static function degradedFunctions($ports, $gpios = null, $chips = null) {
+		if (!is_array($chips)) {
+			$chips = self::scanChips();
+		}
+		$rows = array();
+		$seen = array();
+		$add = function ($fn, $pin) use (&$rows, &$seen) {
+			$key = $fn . ' ' . $pin;
+			if (isset($seen[$key])) {
+				return;
+			}
+			$seen[$key] = true;
+			$rows[] = array('function' => $fn, 'pin' => (string) $pin);
+		};
+		if (is_array($ports)) {
+			foreach ($ports as $port) {
+				if (!is_array($port)) {
+					continue;
+				}
+				$rxMode = isset($port['rxMode']) ? strtolower((string) $port['rxMode']) : '';
+				$tone = isset($port['rxTone']) ? (string) $port['rxTone'] : '';
+				if ($rxMode !== '' && $rxMode !== 'vox' && $tone === '' && isset($port['rxGPIO']) && $port['rxGPIO'] !== '') {
+					$resolved = self::resolvePublish($port['rxGPIO'], isset($port['rxGPIO_active']) ? $port['rxGPIO_active'] : 'high', $chips);
+					if ($resolved['kind'] === 'absent_expander') {
+						$add('COS', $resolved['pin']);
+					}
+				}
+				if (isset($port['txGPIO']) && $port['txGPIO'] !== '') {
+					$resolved = self::resolvePublish($port['txGPIO'], isset($port['txGPIO_active']) ? $port['txGPIO_active'] : 'high', $chips);
+					if ($resolved['kind'] === 'absent_expander') {
+						$add('PTT', $resolved['pin']);
+					}
+				}
+			}
+		}
+		if (is_array($gpios)) {
+			foreach ($gpios as $gpio) {
+				if (!is_array($gpio) || !isset($gpio['gpio_num']) || $gpio['gpio_num'] === '') {
+					continue;
+				}
+				$resolved = self::resolvePublish($gpio['gpio_num'], isset($gpio['active']) ? $gpio['active'] : 'high', $chips);
+				if ($resolved['kind'] === 'absent_expander') {
+					$add('GPIO', $resolved['pin']);
+				}
+			}
+		}
+		return $rows;
+	}
+
+	public static function degradedBannerHtml() {
+		$path = self::degradedStatePath();
+		if (!is_string($path) || $path === '' || is_link($path) || !is_file($path)) {
+			return '';
+		}
+		$body = file_get_contents($path);
+		if (!is_string($body) || $body === '') {
+			return '';
+		}
+		$functions = array();
+		$ptt = false;
+		$cos = false;
+		$held = false;
+		foreach (preg_split("/\r\n|\n|\r/", $body) as $line) {
+			$line = trim($line);
+			if ($line === 'COS held') {
+				$held = true;
+				$cos = true;
+				continue;
+			}
+			if (preg_match('/^(PTT|COS|GPIO) ([0-9]+)$/', $line, $match) !== 1) {
+				continue;
+			}
+			$functions[$match[1]] = true;
+			if ($match[1] === 'PTT') {
+				$ptt = true;
+			}
+			if ($match[1] === 'COS') {
+				$cos = true;
+			}
+		}
+		if ($functions === array()) {
+			if ($held) {
+				return '<div class="alert alert-error">' . htmlspecialchars('Receiver squelch held closed.', ENT_QUOTES, 'UTF-8') . '</div>';
+			}
+			return '';
+		}
+		$text = 'Pi-Repeater board (MCP23017) not found: ' . implode(', ', array_keys($functions)) . ' disabled. Reattach the board and rebuild.';
+		if ($ptt) {
+			$text .= ' svxlink cannot transmit.';
+		}
+		if ($cos) {
+			$text .= ' squelch held closed.';
+		}
+		return '<div class="alert alert-error">' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '</div>';
+	}
+
+	public static function pttSqlBlocker($ports, $chips = null) {
+		if (!is_array($ports)) {
+			return null;
+		}
+		if (!is_array($chips)) {
+			$chips = self::scanChips();
+		}
+		foreach ($ports as $port) {
+			if (!is_array($port)) {
+				continue;
+			}
+			// An unresolved or blank COS pin is published held closed. It is
+			// not a hard failure and it is not SQL_DET=NONE.
+			if (isset($port['txGPIO']) && trim((string) $port['txGPIO']) !== '') {
+				$resolved = self::resolvePublish($port['txGPIO'], isset($port['txGPIO_active']) ? $port['txGPIO_active'] : 'high', $chips);
+				if ($resolved['kind'] === 'unresolved') {
+					$resolved['role'] = 'PTT';
+					return $resolved;
+				}
+			}
+		}
+		return null;
+	}
+
+	public static function pttOrSqlUsesGpio($ports) {
+		if (!is_array($ports)) {
+			return false;
+		}
+		foreach ($ports as $port) {
+			if (!is_array($port)) {
+				continue;
+			}
+			$rxMode = isset($port['rxMode']) ? strtolower((string) $port['rxMode']) : '';
+			if ($rxMode !== '' && $rxMode !== 'vox' && isset($port['rxGPIO']) && trim((string) $port['rxGPIO']) !== '') {
+				return true;
+			}
+			if (isset($port['txGPIO']) && trim((string) $port['txGPIO']) !== '') {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static function publishSummary($number, $active = 'high', $chips = null) {
+		$resolved = self::resolvePublish($number, $active, $chips);
+		if ($resolved['kind'] === 'gpiod') {
+			return $resolved['chip'] . ' line ' . $resolved['line'];
+		}
+		if ($resolved['kind'] === 'absent_expander') {
+			return 'MCP23017 absent, pin ' . $resolved['pin'] . ' offset ' . $resolved['offset'];
+		}
+		if ($resolved['kind'] === 'empty') {
+			return 'squelch held closed';
+		}
+		return 'unresolved ' . $resolved['pin'];
+	}
+
+	// Empty, whitespace, or unresolved COS with no CTCSS tone. A tone stays CTCSS.
+	public static function cosHeldClosed($port, $settingsTone = '') {
+		if (!is_array($port)) {
+			return false;
+		}
+		$rxMode = isset($port['rxMode']) ? strtolower(trim((string) $port['rxMode'])) : '';
+		if ($rxMode === '' || $rxMode === 'vox') {
+			return false;
+		}
+		$tone = trim((string) $settingsTone);
+		if ($tone === '' && isset($port['rxTone'])) {
+			$tone = trim((string) $port['rxTone']);
+		}
+		if ($tone !== '') {
+			return false;
+		}
+		$pin = isset($port['rxGPIO']) ? trim((string) $port['rxGPIO']) : '';
+		if ($pin === '') {
+			return true;
+		}
+		$resolved = self::resolvePublish($pin, isset($port['rxGPIO_active']) ? $port['rxGPIO_active'] : 'high');
+		return $resolved['kind'] === 'empty' || $resolved['kind'] === 'unresolved';
+	}
+
+	public static function rebuildQuery($gpioRows, $audioRows) {
+		$parts = array();
+		if (is_array($gpioRows) && $gpioRows !== array()) {
+			$parts[] = 'gpio_degraded=1';
+		}
+		if (is_array($audioRows) && $audioRows !== array()) {
+			$parts[] = 'audio_degraded=1';
+		}
+		return implode('&', $parts);
 	}
 
 	public static function readOnlyChipInfo($binary) {

@@ -6,12 +6,29 @@
 class SVXLink_TCL {
 
     private $settingsArray;    
-    private $idPath = "/var/lib/openrepeater/sounds/identification/";
-    private $courtesyPath = "/var/lib/openrepeater/sounds/courtesy_tones/";
+    private $idPath = "/usr/local/share/svxlink/sounds/identification/";
+    private $courtesyPath = "/usr/local/share/svxlink/sounds/courtesy_tones/";
 
 
 	public function __construct($settingsArray) {
 		$this->settingsArray = $settingsArray;
+	}
+
+	// Production reads /usr/share. A bench fixture may plant the same
+	// relative path under ORP_ROOT so a publish test never touches the host.
+	private function stockLogic($name) {
+		$path = '/usr/share/svxlink/events.d/' . $name;
+		if (getenv('ORP_BENCH_TEST_HARNESS') === '1') {
+			$root = getenv('ORP_ROOT');
+			if (is_string($root) && $root !== '' && $root[0] === '/' && strpos($root, "\0") === false && strpos($root, '..') === false) {
+				$fixture = rtrim($root, '/') . $path;
+				if (is_file($fixture) && !is_link($fixture)) {
+					$path = $fixture;
+				}
+			}
+		}
+		$orig = @file_get_contents($path);
+		return is_string($orig) ? $orig : false;
 	}
 
 
@@ -21,9 +38,11 @@ class SVXLink_TCL {
 	###############################################
 
 	public function alias_SimplexLogic($new_namespace) {
-		$orig_file = file_get_contents("/usr/share/svxlink/events.d/SimplexLogic.tcl");
-		$new_file = str_replace("SimplexLogic", $new_namespace, $orig_file);
-		return $new_file;
+		$orig_file = $this->stockLogic('SimplexLogic.tcl');
+		if (!is_string($orig_file)) {
+			return false;
+		}
+		return str_replace("SimplexLogic", $new_namespace, $orig_file);
 	}
 
 
@@ -33,13 +52,19 @@ class SVXLink_TCL {
 	###############################################
 
 	public function alias_RepeaterLogic($new_namespace) {
-		$orig_file = file_get_contents("/usr/share/svxlink/events.d/RepeaterLogic.tcl");
+		$orig_file = $this->stockLogic('RepeaterLogic.tcl');
+		if (!is_string($orig_file)) {
+			return false;
+		}
 		$new_file = str_replace("RepeaterLogic", $new_namespace, $orig_file);
 
 		# Replace default tones at end of roger beep
 		$search_beep = '/playTone 400 900 50[\s\S]+?playSilence 500\R/';
 		$replace_beep = '';
 		$new_file = preg_replace( $search_beep, $replace_beep, $new_file );
+		if (!is_string($new_file)) {
+			return false;
+		}
 
 		return $new_file;
 	}
@@ -93,28 +118,36 @@ class SVXLink_TCL {
 		
 		    case "morse":
 		    	// Short ID - MORSE
-				$proc_content .= $this->buildMorseID();
+				if ($this->morseSpeedAllowed()) {
+					$proc_content .= $this->buildMorseID();
+				}
 		        break;
 		
 		    case "voice":
 		    	// Short ID - VOICE ID
 				$proc_content .= $this->buildVoiceID();
-				if ($this->settingsArray['ID_Short_AppendMorse'] == 'True') {
+				if ($this->settingsArray['ID_Short_AppendMorse'] == 'True' && $this->morseSpeedAllowed()) {
 					$proc_content .= $this->buildMorseID();
 				}
 		        break;
 		
 		    case "custom":
-		    	// Short ID - CUSTOM ID
-				$proc_content .= $this->buildCustomID($this->settingsArray['ID_Short_CustomFile']);
-				if ($this->settingsArray['ID_Short_AppendMorse'] == 'True') {
+		    	// Short ID - CUSTOM ID. The clip is not proof the assigned
+		    	// call sign is spoken, so legal-speed Morse is also emitted
+		    	// when the publish checks have allowed it.
+				if ($this->settingsHost()->customIdentificationAvailable('ID_Short_CustomFile')) {
+					$proc_content .= $this->buildCustomID($this->settingsArray['ID_Short_CustomFile']);
+				}
+				if ($this->morseSpeedAllowed()) {
 					$proc_content .= $this->buildMorseID();
 				}
 		        break;
 		}
 
 		$proc_content .= "\n\t    } else {\n";
-		$proc_content .= $this->buildMorseID();
+		if ($this->morseSpeedAllowed()) {
+			$proc_content .= $this->buildMorseID();
+		}
 		$proc_content .= "\n\t    }\n";
 
 		$proc_footer = "\n\t}\n";
@@ -153,7 +186,9 @@ class SVXLink_TCL {
 		
 		    case "morse":
 		    	// Long ID - MORSE
-				$proc_content .= $this->buildMorseID();
+				if ($this->morseSpeedAllowed()) {
+					$proc_content .= $this->buildMorseID();
+				}
 		        break;
 		
 		    case "voice":
@@ -165,28 +200,33 @@ class SVXLink_TCL {
 				if ($this->settingsArray['ID_Long_AppendTone'] == 'True') {
 					// FUTURE - Option to announce CTCSS / PL Tone;
 				}
-				if ($this->settingsArray['ID_Long_AppendMorse'] == 'True') {
+				if ($this->settingsArray['ID_Long_AppendMorse'] == 'True' && $this->morseSpeedAllowed()) {
 					$proc_content .= $this->buildMorseID();
-				}		
+				}
 		        break;
 		
 		    case "custom":
-		    	// Long ID - CUSTOM ID
-				$proc_content .= $this->buildCustomID($this->settingsArray['ID_Long_CustomFile']);
+		    	// Long ID - CUSTOM ID. Morse carries the assigned call sign
+		    	// when a custom clip is not itself the call sign.
+				if ($this->settingsHost()->customIdentificationAvailable('ID_Long_CustomFile')) {
+					$proc_content .= $this->buildCustomID($this->settingsArray['ID_Long_CustomFile']);
+				}
 				if ($this->settingsArray['ID_Long_AppendTime'] == 'True') {
 					$proc_content .= $this->buildTime();
 				}
 				if ($this->settingsArray['ID_Long_AppendTone'] == 'True') {
 					// FUTURE - Option to announce CTCSS / PL Tone;
 				}
-				if ($this->settingsArray['ID_Long_AppendMorse'] == 'True') {
+				if ($this->morseSpeedAllowed()) {
 					$proc_content .= $this->buildMorseID();
-				}		
+				}
 		        break;
 		}
 
 		$proc_content .= "\n\t    } else {\n";
-		$proc_content .= $this->buildMorseID();
+		if ($this->morseSpeedAllowed()) {
+			$proc_content .= $this->buildMorseID();
+		}
 		$proc_content .= "\n\t    }\n";
 
 		$proc_footer = "\n\t}\n";
@@ -199,6 +239,19 @@ class SVXLink_TCL {
 	###############################################
 	# Identification Functions
 	###############################################
+
+	private function morseSpeedAllowed() {
+		$wpm = (string)(isset($this->settingsArray['ID_Morse_WPM']) ? $this->settingsArray['ID_Morse_WPM'] : '');
+		if (!preg_match('/^[1-9][0-9]*$/', $wpm)) {
+			return false;
+		}
+		$speed = (int)$wpm;
+		return $speed >= 1 && $speed <= 20;
+	}
+
+	private function settingsHost() {
+		return new SVXLink($this->settingsArray, array(), array());
+	}
 
 	private function buildMorseID() {
 		$morseID = '

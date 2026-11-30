@@ -1,0 +1,4 @@
+#!/bin/bash
+set -euo pipefail
+dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$dir/svxlink_gpio_setup" down
