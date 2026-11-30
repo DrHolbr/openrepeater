@@ -217,6 +217,30 @@ if (($missingSection['SQL_DET'] ?? '') !== 'VOX' || ($missingSection['VOX_THRESH
 if (($missingSection['DTMF_DEC_TYPE'] ?? '') !== 'NONE' || ($missingSection['SEL5_DEC_TYPE'] ?? '') !== 'NONE' || ($missingSection['1750_MUTING'] ?? '') !== '0' || ($missingSection['IB_AFSK_ENABLE'] ?? '') !== '0' || ($missingSection['OB_AFSK_ENABLE'] ?? '') !== '0' || isset($missingSection['CTCSS_FQ']) || isset($missingSection['DTMF_SERIAL'])) {
 	fail('missing capture left an in-band decoder on: ' . json_encode($missingSection));
 }
+$logicSettings = $missingTone;
+$logicSettings['repeaterDTMF_disable'] = 'False';
+$logicSettings['callSign'] = 'W1AW';
+$logicSettings['txTone'] = '';
+$published = new SVXLink($logicSettings, $missingRxPorts, array());
+$iniParts = $published->build_rx(1);
+$iniParts += $published->build_logic_repeater('ORP_RepeaterLogic_Port1', 1);
+$ini = $published->build_ini($iniParts);
+if (!is_string($ini)) {
+	fail('capture-missing config was not built');
+}
+foreach (array('DTMF_DEC_TYPE=NONE', 'SEL5_DEC_TYPE=NONE', '1750_MUTING=0', 'IB_AFSK_ENABLE=0', 'OB_AFSK_ENABLE=0') as $needle) {
+	if (strpos($ini, $needle) === false) {
+		fail('capture-missing config lacked ' . $needle);
+	}
+}
+foreach (array('OPEN_ON_1750', 'OPEN_ON_SEL5', 'OPEN_ON_CTCSS', 'OPEN_ON_DTMF', 'CLOSE_ON_SEL5', 'SEL5_MACRO_RANGE', 'CTCSS_TO_TG', 'CTCSS_FQ', 'SQL_DET=CTCSS', 'SQL_DET=NONE') as $banned) {
+	if (strpos($ini, $banned) !== false) {
+		fail('capture-missing config contained ' . $banned);
+	}
+}
+if (strpos($ini, 'OPEN_ON_SQL=1') === false) {
+	fail('capture-missing config dropped squelch-follow OPEN_ON_SQL');
+}
 $errno = 0;
 $errstr = '';
 $heldPort = @stream_socket_server('udp://127.0.0.1:47901', $errno, $errstr, STREAM_SERVER_BIND);

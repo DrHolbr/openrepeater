@@ -337,6 +337,12 @@ class SVXLink {
 			$rx_array['RX_Port'.$curPort]['IB_AFSK_ENABLE'] = '0';
 			$rx_array['RX_Port'.$curPort]['OB_AFSK_ENABLE'] = '0';
 			unset($rx_array['RX_Port'.$curPort]['DTMF_SERIAL']);
+			// RepeaterLogic opens and keys TX on these even when the squelch
+			// valve is shut (RepeaterLogic.cpp OPEN_ON_1750 adds a 1750
+			// detector; OPEN_ON_DTMF/SEL5/CTCSS do the same for digits and
+			// tone). They are not written by the UI. Strip them so a template
+			// cannot leave one in a capture-missing config.
+			$rx_array['RX_Port'.$curPort] = $this->stripInbandOpen($rx_array['RX_Port'.$curPort]);
 		} elseif ($decoder === 'SERIAL') {
 			$rx_array['RX_Port'.$curPort]['DTMF_DEC_TYPE'] = 'SERIAL';
 			$rx_array['RX_Port'.$curPort]['DTMF_SERIAL'] = '/dev/ttyS0';
@@ -367,6 +373,37 @@ class SVXLink {
 			'DEEMPHASIS' => '0',
 			'SQL_HANGTIME' => '10',
 		);
+	}
+
+	private function portCaptureMissing($curPort) {
+		if (!isset($this->portsArray[$curPort]['rxAudioDev'])) {
+			return true;
+		}
+		list($audioDevice,) = $this->audioDeviceParts($this->portsArray[$curPort]['rxAudioDev']);
+		return !AudioMap::hasEndpoint($audioDevice, 'capture');
+	}
+
+	// Keys that let a tone, digit, or selective call open the repeater or
+	// run a command. OPEN_ON_SQL stays: it follows the squelch, which is
+	// held closed when capture is missing. Absence is off in 26.05.2.
+	private function stripInbandOpen($section) {
+		foreach (array(
+			'OPEN_ON_1750',
+			'OPEN_ON_SEL5',
+			'OPEN_ON_CTCSS',
+			'OPEN_ON_DTMF',
+			'CLOSE_ON_SEL5',
+			'SEL5_MACRO_RANGE',
+			'CTCSS_TO_TG',
+			'CTCSS_TO_TG_DELAY',
+			'DTMF_CTRL_PTY',
+			'CTCSS_FQ',
+			'CTCSS_OPEN_THRESH',
+			'CTCSS_CLOSE_THRESH',
+		) as $key) {
+			unset($section[$key]);
+		}
+		return $section;
 	}
 
 	private function udpStandIn($which, $portNum) {
@@ -490,7 +527,9 @@ class SVXLink {
 				'ONLINE_CMD' => $this->settingsArray['repeaterDTMF_disable_pin'],
 			];
 		}
-	
+		if ($this->portCaptureMissing($curPort)) {
+			$logic_array[$logicName] = $this->stripInbandOpen($logic_array[$logicName]);
+		}
 	
 		return $logic_array;
 	}
@@ -544,6 +583,9 @@ class SVXLink {
 			$logic_array[$logicName] += [
 				'TX_CTCSS' => 'ALWAYS',
 			];
+		}
+		if ($this->portCaptureMissing($curPort)) {
+			$logic_array[$logicName] = $this->stripInbandOpen($logic_array[$logicName]);
 		}
 
 		/*

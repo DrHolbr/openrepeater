@@ -8,7 +8,31 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 orp_use_fixture_tmpdir
 tmp=$(orp_mktemp_dir)
 live=/usr/local/lib/svxlink
+orig_usr_local=""
+orig_usr_local_lib=""
+apply_saved_mode() {
+	local spec=$1 path=$2 mode rest uid gid
+	mode=${spec%%:*}
+	rest=${spec#*:}
+	uid=${rest%%:*}
+	gid=${rest#*:}
+	# Numeric chmod keeps a directory setgid bit. Clear it unless the
+	# saved mode had setgid (octal bit 02000).
+	sudo -n chmod "$mode" "$path"
+	if [ $((8#$mode & 02000)) -eq 0 ]; then
+		sudo -n chmod g-s "$path"
+	fi
+	sudo -n chown "$uid:$gid" "$path"
+}
+restore_usr_local() {
+	[ -n "$orig_usr_local" ] || return 0
+	apply_saved_mode "$orig_usr_local" /usr/local
+	apply_saved_mode "$orig_usr_local_lib" /usr/local/lib
+	orig_usr_local=""
+	orig_usr_local_lib=""
+}
 cleanup() {
+	restore_usr_local
 	sudo -n rm -f "$live/ModuleEchoLink.so" "$live/ModuleOther.so" "$live/ModuleTcl.so" "$live/ModuleLink.so" "$live/ModuleOrpAncestor.so" 2>/dev/null || true
 	sudo -n rm -rf /usr/local/lib/orp-wx 2>/dev/null || true
 	sudo -n rmdir "$live" 2>/dev/null || true
@@ -160,6 +184,46 @@ sudo -n chown root:root "$wx" "$wx/ModuleOrpAncestor.so"
 printf '%s\n' '[ModuleAlertMode]' 'NAME=AlertMode' 'PLUGIN_NAME=OrpAncestor' > "$tmp/ancestor.conf"
 ORP_SVXLINK_MODULE_DIR="$wx" ORP_ROOT="$tmp/no-such-root" check "$tmp/ancestor.conf" ModuleAlertMode.conf fail
 echo "ok: plugin_so refuses a symlinked module and a group-writable ancestor"
+orig_usr_local=$(stat -c '%a:%u:%g' /usr/local)
+orig_usr_local_lib=$(stat -c '%a:%u:%g' /usr/local/lib)
+sudo -n chown root:staff /usr/local /usr/local/lib
+sudo -n chmod 2775 /usr/local /usr/local/lib
+sudo -n chown root:root "$live"
+sudo -n chmod 755 "$live"
+staff_gid=$(getent group staff | cut -d: -f3)
+lib_mode=$(stat -c '%a' /usr/local/lib)
+lib_gid=$(stat -c '%g' /usr/local/lib)
+if [ "$lib_mode" != "2775" ] || [ "$lib_gid" != "$staff_gid" ]; then
+	echo "FAIL: /usr/local/lib is mode ${lib_mode} gid ${lib_gid}, not 2775 staff" >&2
+	exit 1
+fi
+(
+	unset ORP_SVXLINK_MODULE_DIR
+	unset ORP_ROOT
+	unset ORP_GROUP_FILE
+	unset ORP_PASSWD_FILE
+	check "$tmp/tcl-local.conf" ModuleAlertMode.conf pass
+)
+echo "ok: plugin_so accepts 2775 root:staff when staff has no member but root"
+printf '%s\n' 'root:x:0:' 'staff:x:50:alice' > "$tmp/staff-group"
+printf '%s\n' 'root:x:0:0:root:/root:/bin/bash' 'alice:x:1000:1000:alice:/home/alice:/bin/bash' > "$tmp/staff-passwd"
+(
+	unset ORP_SVXLINK_MODULE_DIR
+	unset ORP_ROOT
+	export ORP_BENCH_TEST_HARNESS=1
+	export ORP_GROUP_FILE="$tmp/staff-group"
+	export ORP_PASSWD_FILE="$tmp/staff-passwd"
+	check "$tmp/tcl-local.conf" ModuleAlertMode.conf fail
+)
+saved_usr_local=$orig_usr_local
+saved_usr_local_lib=$orig_usr_local_lib
+restore_usr_local
+if [ "$(stat -c '%a:%u:%g' /usr/local)" != "$saved_usr_local" ] || [ "$(stat -c '%a:%u:%g' /usr/local/lib)" != "$saved_usr_local_lib" ]; then
+	echo "FAIL: /usr/local modes were not restored" >&2
+	stat -c '%a %u %g %n' /usr/local /usr/local/lib >&2
+	exit 1
+fi
+echo "ok: plugin_so refuses 2775 root:staff when staff has a member"
 
 sed -n '/^function global_logics()/,/^}/p' "$ROOT_DIR/install/scripts/orp_helper" > "$tmp/modules.sh"
 sed -n '/^function modules_include()/,/^}/p' "$ROOT_DIR/install/scripts/orp_helper" >> "$tmp/modules.sh"
