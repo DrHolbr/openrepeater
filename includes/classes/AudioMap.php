@@ -4,9 +4,11 @@
 #
 # svxlink 26.05.2 registers AUDIO_DEV udp:ip:port in AsyncAudioDeviceUDP.cpp.
 # Capture binds that address. Playback sends to it and does not need a
-# listener. The ports below are stable and high. Port 1 capture is
-# udp:127.0.0.1:47901 and port 1 playback is udp:127.0.0.1:47801. The raw
-# rate is CARD_SAMPLE_RATE 48000 from the GLOBAL section. With the held-closed
+# listener. The preferred ports are high: port 1 capture starts at
+# udp:127.0.0.1:47901 and port 1 playback at udp:127.0.0.1:47801. Build time
+# binds 127.0.0.1 and, if that port is taken, uses the next free one. The
+# chosen port is written into the degraded note. The raw rate is
+# CARD_SAMPLE_RATE 48000 from the GLOBAL section. With the held-closed
 # squelch (VOX_THRESH=32767 and DEEMPHASIS=0) silence stays closed, so no
 # packet source has to be running.
 # Nothing here opens a sound card.
@@ -26,11 +28,24 @@ class AudioMap {
 	}
 
 	public static function rxFallback($portNum) {
-		return 'udp:127.0.0.1:' . self::udpPort(self::RX_UDP_BASE, $portNum);
+		$used = array();
+		return self::bindStandIn(self::RX_UDP_BASE, $portNum, $used);
 	}
 
 	public static function txFallback($portNum) {
-		return 'udp:127.0.0.1:' . self::udpPort(self::TX_UDP_BASE, $portNum);
+		$used = array();
+		return self::bindStandIn(self::TX_UDP_BASE, $portNum, $used);
+	}
+
+	// $used is the set of ports already chosen for this publish. The socket
+	// is closed after the probe; svxlink binds it later.
+	public static function bindStandIn($base, $portNum, &$used) {
+		if (!is_array($used)) {
+			$used = array();
+		}
+		$port = self::firstFreePort(self::udpPort($base, $portNum), $used);
+		$used[$port] = true;
+		return 'udp:127.0.0.1:' . $port;
 	}
 
 	// True when the configured device can capture or play. A non-ALSA device
@@ -86,7 +101,12 @@ class AudioMap {
 			if (preg_match('/^[\x20-\x7E]+$/', $dev) !== 1) {
 				continue;
 			}
-			$lines[] = $dir . ' ' . $dev;
+			$fallback = isset($row['fallback']) ? (string) $row['fallback'] : '';
+			if (preg_match('/^udp:127\.0\.0\.1:[0-9]+$/', $fallback) === 1) {
+				$lines[] = $dir . ' ' . $dev . ' ' . $fallback;
+			} else {
+				$lines[] = $dir . ' ' . $dev;
+			}
 		}
 		if ($lines === array()) {
 			return '';
@@ -105,14 +125,16 @@ class AudioMap {
 		}
 		$html = '';
 		foreach (preg_split("/\r\n|\n|\r/", $body) as $line) {
-			if (preg_match('/^(RX|TX) ([\x20-\x7E]+)$/', $line, $match) !== 1) {
+			if (preg_match('/^(RX|TX) (.+?)(?: (udp:127\.0\.0\.1:\d+))?$/', $line, $match) !== 1) {
 				continue;
 			}
 			$dev = htmlspecialchars($match[2], ENT_QUOTES, 'UTF-8');
+			$standIn = isset($match[3]) ? $match[3] : '';
+			$where = $standIn !== '' ? ' Stand-in ' . htmlspecialchars($standIn, ENT_QUOTES, 'UTF-8') . '.' : '';
 			if ($match[1] === 'RX') {
-				$text = 'Audio capture device ' . $dev . ' not found: receiver audio disabled, squelch held closed. Attach the sound card and rebuild.';
+				$text = 'Audio capture device ' . $dev . ' not found: receiver audio disabled, squelch held closed.' . $where . ' Attach the sound card and rebuild.';
 			} else {
-				$text = 'Audio playback device ' . $dev . ' not found: transmitter audio disabled. Attach the sound card and rebuild.';
+				$text = 'Audio playback device ' . $dev . ' not found: transmitter audio disabled.' . $where . ' Attach the sound card and rebuild.';
 			}
 			$html .= '<div class="alert alert-error">' . $text . '</div>';
 		}
@@ -200,33 +222,91 @@ class AudioMap {
 		return null;
 	}
 
+	private static function streamDir($cardIndex, $device, $suffix) {
+		$path = self::procRoot() . '/card' . (int) $cardIndex . '/pcm' . (int) $device . $suffix;
+		return !is_link($path) && is_dir($path);
+	}
+
+	// Capture is a pcmC*D*c directory or a "capture N" substream field.
+	// The PCM name is not consulted, so a device named "USB Capture" is
+	// not treated as a capture stream.
 	private static function pcmDirections($cardIndex, $device) {
 		$text = self::readProc('pcm');
-		if ($text === null) {
-			return null;
-		}
 		$capture = false;
 		$playback = false;
 		$seen = false;
-		foreach (preg_split("/\n/", $text) as $line) {
-			if (preg_match('/^(\d+)-(\d+):/', $line, $match) !== 1) {
-				continue;
-			}
-			if ((int) $match[1] !== (int) $cardIndex || (int) $match[2] !== (int) $device) {
-				continue;
-			}
-			$seen = true;
-			if (stripos($line, 'capture') !== false) {
-				$capture = true;
-			}
-			if (stripos($line, 'playback') !== false) {
-				$playback = true;
+		if (is_string($text)) {
+			foreach (preg_split("/\n/", $text) as $line) {
+				$fields = explode(' : ', $line);
+				if (!isset($fields[0]) || preg_match('/^(\d+)-(\d+):/', $fields[0], $match) !== 1) {
+					continue;
+				}
+				if ((int) $match[1] !== (int) $cardIndex || (int) $match[2] !== (int) $device) {
+					continue;
+				}
+				$seen = true;
+				$fieldCount = count($fields);
+				for ($i = 2; $i < $fieldCount; $i++) {
+					$field = trim($fields[$i]);
+					if (preg_match('/^capture ([1-9][0-9]*)$/', $field) === 1) {
+						$capture = true;
+					}
+					if (preg_match('/^playback ([1-9][0-9]*)$/', $field) === 1) {
+						$playback = true;
+					}
+				}
 			}
 		}
+		if (self::streamDir($cardIndex, $device, 'c')) {
+			$capture = true;
+			$seen = true;
+		}
+		if (self::streamDir($cardIndex, $device, 'p')) {
+			$playback = true;
+			$seen = true;
+		}
 		if (!$seen) {
+			if ($text === null) {
+				return null;
+			}
 			return array('capture' => false, 'playback' => false);
 		}
 		return array('capture' => $capture, 'playback' => $playback);
+	}
+
+	private static function firstFreePort($preferred, $used) {
+		$port = (int) $preferred;
+		if ($port < 1024 || $port > 65535) {
+			$port = self::RX_UDP_BASE + 1;
+		}
+		for ($step = 0; $step < 200; $step++) {
+			$candidate = $port + $step;
+			if ($candidate > 65535) {
+				break;
+			}
+			if (isset($used[$candidate])) {
+				continue;
+			}
+			if (self::udpPortFree($candidate)) {
+				return $candidate;
+			}
+		}
+		return $port;
+	}
+
+	// stream_socket_server sets SO_REUSEADDR, so it does not see a port svxlink
+	// would fail to bind. socket_bind does not reuse the address.
+	private static function udpPortFree($port) {
+		if (!function_exists('socket_create')) {
+			return false;
+		}
+		$sock = @socket_create(AF_INET, SOCK_DGRAM, SOL_UDP);
+		if ($sock === false) {
+			return false;
+		}
+		$ok = @socket_bind($sock, '127.0.0.1', (int) $port);
+		socket_close($sock);
+		return $ok === true;
 	}
 }
 ?>

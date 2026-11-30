@@ -18,6 +18,7 @@ class SVXLink {
 	private $publishFailed = false;
 	private $moduleConflict = '';
 	private $audioDegraded = array();
+	private $udpUsed = array();
 	private $identificationGate = false;
     private $web_path = '/var/www/openrepeater/';	
 
@@ -254,8 +255,9 @@ class SVXLink {
 		list($audioDevice, $audioChannel) = $this->audioDeviceParts($this->portsArray[$curPort]['rxAudioDev']);
 		$captureMissing = !AudioMap::hasEndpoint($audioDevice, 'capture');
 		if ($captureMissing) {
-			$this->noteAudio('RX', $audioDevice);
-			$audioDevice = AudioMap::rxFallback($curPort);
+			$fallback = $this->udpStandIn('RX', $curPort);
+			$this->noteAudio('RX', $audioDevice, $fallback);
+			$audioDevice = $fallback;
 		}
 		
 		$rx_array['RX_Port'.$curPort] = [
@@ -322,7 +324,20 @@ class SVXLink {
 			'DTMF_HANGTIME' => '100',
 		];
 		$decoder = isset($this->settingsArray['dtmfDecoder']) ? strtoupper((string)$this->settingsArray['dtmfDecoder']) : '';
-		if ($decoder === 'SERIAL') {
+		if ($captureMissing) {
+			// DTMF and Sel5 sit in front of the squelch valve (LocalRxBase.cpp
+			// around the voiceband splitter). Logic runs a finished DTMF
+			// command while the squelch is closed, and simplex will transmit.
+			// 26.05.2 treats DTMF_DEC_TYPE=NONE and SEL5_DEC_TYPE=NONE as off.
+			// 1750_MUTING and the AFSK demodulators are the other in-band
+			// detectors; they stay off so a tone cannot open or key anything.
+			$rx_array['RX_Port'.$curPort]['DTMF_DEC_TYPE'] = 'NONE';
+			$rx_array['RX_Port'.$curPort]['SEL5_DEC_TYPE'] = 'NONE';
+			$rx_array['RX_Port'.$curPort]['1750_MUTING'] = '0';
+			$rx_array['RX_Port'.$curPort]['IB_AFSK_ENABLE'] = '0';
+			$rx_array['RX_Port'.$curPort]['OB_AFSK_ENABLE'] = '0';
+			unset($rx_array['RX_Port'.$curPort]['DTMF_SERIAL']);
+		} elseif ($decoder === 'SERIAL') {
 			$rx_array['RX_Port'.$curPort]['DTMF_DEC_TYPE'] = 'SERIAL';
 			$rx_array['RX_Port'.$curPort]['DTMF_SERIAL'] = '/dev/ttyS0';
 		}
@@ -354,10 +369,16 @@ class SVXLink {
 		);
 	}
 
-	private function noteAudio($direction, $device) {
+	private function udpStandIn($which, $portNum) {
+		$base = $which === 'TX' ? AudioMap::TX_UDP_BASE : AudioMap::RX_UDP_BASE;
+		return AudioMap::bindStandIn($base, $portNum, $this->udpUsed);
+	}
+
+	private function noteAudio($direction, $device, $fallback) {
 		$this->audioDegraded[] = array(
 			'direction' => $direction,
 			'device' => (string) $device,
+			'fallback' => (string) $fallback,
 		);
 	}
 
@@ -369,8 +390,9 @@ class SVXLink {
 		list($audioDevice, $audioChannel) = $this->audioDeviceParts($this->portsArray[$curPort]['txAudioDev']);
 		$playbackMissing = !AudioMap::hasEndpoint($audioDevice, 'playback');
 		if ($playbackMissing) {
-			$this->noteAudio('TX', $audioDevice);
-			$audioDevice = AudioMap::txFallback($curPort);
+			$fallback = $this->udpStandIn('TX', $curPort);
+			$this->noteAudio('TX', $audioDevice, $fallback);
+			$audioDevice = $fallback;
 		}
 	
 		$pin = isset($this->portsArray[$curPort]['txGPIO']) ? $this->portsArray[$curPort]['txGPIO'] : '';

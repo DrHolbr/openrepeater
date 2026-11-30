@@ -101,6 +101,9 @@ $rx = $svx->build_rx(1);
 if (($rx['RX_Port1']['SQL_DET'] ?? '') !== 'GPIOD' || ($rx['RX_Port1']['SQL_GPIOD_LINE'] ?? '') !== '26' || ($rx['RX_Port1']['DEEMPHASIS'] ?? '') !== '1') {
 	fail('BCM COS was not kept: ' . json_encode($rx['RX_Port1']));
 }
+if (($rx['RX_Port1']['DTMF_DEC_TYPE'] ?? '') !== 'INTERNAL' || isset($rx['RX_Port1']['SEL5_DEC_TYPE']) || isset($rx['RX_Port1']['1750_MUTING'])) {
+	fail('present capture changed the DTMF decoder: ' . json_encode($rx['RX_Port1']));
+}
 $cosPorts = $ports;
 $cosPorts[1]['rxGPIO'] = '498';
 $cosPorts[1]['txGPIO'] = '18';
@@ -211,6 +214,25 @@ if (($missingSection['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47901' || strpos((st
 if (($missingSection['SQL_DET'] ?? '') !== 'VOX' || ($missingSection['VOX_THRESH'] ?? '') !== '32767' || ($missingSection['DEEMPHASIS'] ?? '') !== '0' || ($missingSection['VOX_FILTER_DEPTH'] ?? '') !== '150' || ($missingSection['SQL_DET'] ?? '') === 'NONE' || ($missingSection['SQL_DET'] ?? '') === 'CTCSS') {
 	fail('missing capture was not a held-closed VOX: ' . json_encode($missingSection));
 }
+if (($missingSection['DTMF_DEC_TYPE'] ?? '') !== 'NONE' || ($missingSection['SEL5_DEC_TYPE'] ?? '') !== 'NONE' || ($missingSection['1750_MUTING'] ?? '') !== '0' || ($missingSection['IB_AFSK_ENABLE'] ?? '') !== '0' || ($missingSection['OB_AFSK_ENABLE'] ?? '') !== '0' || isset($missingSection['CTCSS_FQ']) || isset($missingSection['DTMF_SERIAL'])) {
+	fail('missing capture left an in-band decoder on: ' . json_encode($missingSection));
+}
+$errno = 0;
+$errstr = '';
+$heldPort = @stream_socket_server('udp://127.0.0.1:47901', $errno, $errstr, STREAM_SERVER_BIND);
+if ($heldPort === false) {
+	fail('could not hold udp 47901: ' . $errstr);
+}
+$busy = new SVXLink($missingTone, $missingRxPorts, array());
+$busySection = $busy->build_rx(1)['RX_Port1'];
+fclose($heldPort);
+$busyDev = isset($busySection['AUDIO_DEV']) ? $busySection['AUDIO_DEV'] : '';
+if ($busyDev === 'udp:127.0.0.1:47901' || preg_match('/^udp:127\.0\.0\.1:\d+$/', $busyDev) !== 1 || ($busySection['DTMF_DEC_TYPE'] ?? '') !== 'NONE') {
+	fail('a busy stand-in port was reused: ' . json_encode($busySection));
+}
+if (strpos(AudioMap::stateBody($busy->audioDegradedRows()), $busyDev) === false) {
+	fail('the state file omitted the stand-in port ' . $busyDev);
+}
 $rxBuilder = new SVXLink($missingTone, $missingRxPorts, array());
 $rxBuilder->build_rx(1);
 $missingRows = $rxBuilder->audioDegradedRows();
@@ -240,18 +262,34 @@ $bothTx = $both->build_tx(1);
 if (($bothRx['RX_Port1']['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47901' || ($bothRx['RX_Port1']['SQL_DET'] ?? '') !== 'VOX' || ($bothTx['TX_Port1']['PTT_TYPE'] ?? '') !== 'NONE' || ($bothTx['TX_Port1']['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47801') {
 	fail('a missing card did not degrade both directions');
 }
+$nameCard = $tmp . '/asound-name-' . getmypid();
+plant_asound($nameCard, "00-00: USB Capture : USB Capture : playback 1\n");
+putenv('ORP_PROC_ASOUND=' . $nameCard);
+if (AudioMap::hasEndpoint('alsa:plughw:0', 'capture') || !AudioMap::hasEndpoint('alsa:plughw:0', 'playback')) {
+	fail('a PCM name containing Capture was treated as a capture stream');
+}
+if (!mkdir($nameCard . '/card0/pcm0c', 0755, true) && !is_dir($nameCard . '/card0/pcm0c')) {
+	fail('pcm0c');
+}
+if (!AudioMap::hasEndpoint('alsa:plughw:0', 'capture')) {
+	fail('pcm0c was not treated as a capture stream');
+}
 $audioNote = $tmp . '/audio-degraded-note';
 $audioRows = array(
-	array('direction' => 'RX', 'device' => 'alsa:plughw:0'),
-	array('direction' => 'TX', 'device' => 'alsa:plughw:1'),
+	array('direction' => 'RX', 'device' => 'alsa:plughw:0', 'fallback' => 'udp:127.0.0.1:47901'),
+	array('direction' => 'TX', 'device' => 'alsa:plughw:1', 'fallback' => 'udp:127.0.0.1:47801'),
 );
-file_put_contents($audioNote, AudioMap::stateBody($audioRows));
+$audioBody = AudioMap::stateBody($audioRows);
+if ($audioBody !== "RX alsa:plughw:0 udp:127.0.0.1:47901\nTX alsa:plughw:1 udp:127.0.0.1:47801\n") {
+	fail('audio state omitted the stand-in port: ' . json_encode($audioBody));
+}
+file_put_contents($audioNote, $audioBody);
 putenv('ORP_AUDIO_DEGRADED=' . $audioNote);
 $audioHtml = AudioMap::degradedBannerHtml();
-if (strpos($audioHtml, 'Audio capture device alsa:plughw:0 not found: receiver audio disabled, squelch held closed. Attach the sound card and rebuild.') === false) {
+if (strpos($audioHtml, 'Audio capture device alsa:plughw:0 not found: receiver audio disabled, squelch held closed. Stand-in udp:127.0.0.1:47901. Attach the sound card and rebuild.') === false) {
 	fail('capture banner was ' . $audioHtml);
 }
-if (strpos($audioHtml, 'Audio playback device alsa:plughw:1 not found: transmitter audio disabled. Attach the sound card and rebuild.') === false) {
+if (strpos($audioHtml, 'Audio playback device alsa:plughw:1 not found: transmitter audio disabled. Stand-in udp:127.0.0.1:47801. Attach the sound card and rebuild.') === false) {
 	fail('playback banner was ' . $audioHtml);
 }
 $flash = GpioMap::rebuildQuery(array(), $audioRows);

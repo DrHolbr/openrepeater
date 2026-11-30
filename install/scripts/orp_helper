@@ -1426,14 +1426,39 @@ function port_logic_name_ok() {
 	[[ "$1" =~ ^ORP_(Repeater|Simplex)Logic_Port[0-9]+\.tcl$ ]]
 }
 
+function global_logics() {
+	local file=$1 line trimmed section="" value=""
+	while IFS= read -r line || [ -n "$line" ]; do
+		trimmed="${line#"${line%%[![:space:]]*}"}"
+		case "$trimmed" in
+			\#*)
+				continue
+				;;
+			\[*\])
+				section=${trimmed#[}
+				section=${section%]}
+				section="${section%"${section##*[![:space:]]}"}"
+				continue
+				;;
+		esac
+		if [ "$section" = "GLOBAL" ] && [[ "$trimmed" =~ ^LOGICS[[:space:]]*= ]]; then
+			value=${trimmed#*=}
+			value="${value#"${value%%[![:space:]]*}"}"
+			value=${value%\"}
+			value=${value#\"}
+			value=${value%\'}
+			value=${value#\'}
+		fi
+	done < "$file"
+	printf '%s' "$value"
+}
+
 function modules_include() {
-	local file=$1 name=$2 line trimmed section item logics="" active=0
+	local file=$1 name=$2 line trimmed section item logics="" value="" active=0
+	local -a items=()
+	local -A last_modules=()
 	name=${name%.conf}
-	logics=$(sed -n 's/^[[:space:]]*LOGICS[[:space:]]*=[[:space:]]*//p' "$file" | head -n 1)
-	logics=${logics%\"}
-	logics=${logics#\"}
-	logics=${logics%\'}
-	logics=${logics#\'}
+	logics=$(global_logics "$file")
 	section=""
 	while IFS= read -r line || [ -n "$line" ]; do
 		trimmed="${line#"${line%%[![:space:]]*}"}"
@@ -1463,8 +1488,14 @@ function modules_include() {
 		if [ "$active" -ne 1 ]; then
 			continue
 		fi
-		trimmed=${trimmed#*=}
-		IFS=',' read -r -a items <<< "$trimmed"
+		# svxlink keeps the last MODULES= assignment in the section.
+		last_modules["$section"]=${trimmed#*=}
+	done < "$file"
+	if [ "${#last_modules[@]}" -eq 0 ]; then
+		return 1
+	fi
+	for value in "${last_modules[@]}"; do
+		IFS=',' read -r -a items <<< "$value"
 		for item in "${items[@]}"; do
 			item="${item#"${item%%[![:space:]]*}"}"
 			item="${item%"${item##*[![:space:]]}"}"
@@ -1472,17 +1503,13 @@ function modules_include() {
 				return 0
 			fi
 		done
-	done < "$file"
+	done
 	return 1
 }
 
 function logics_include() {
 	local file=$1 name=$2 line item
-	line=$(sed -n 's/^[[:space:]]*LOGICS[[:space:]]*=[[:space:]]*//p' "$file" | head -n 1)
-	line=${line%\"}
-	line=${line#\"}
-	line=${line%\'}
-	line=${line#\'}
+	line=$(global_logics "$file")
 	name=${name%.tcl}
 	IFS=',' read -r -a items <<< "$line"
 	for item in "${items[@]}"; do
@@ -1640,23 +1667,25 @@ def plugin_so(name):
         if mode & 0o022:
             return False
         return True
+    def ancestors_strict(start):
+        cur = os.path.abspath(start)
+        while True:
+            if not strict(cur, True):
+                return False
+            if cur == "/":
+                return True
+            parent = os.path.dirname(cur)
+            if parent == cur:
+                return False
+            cur = parent
     for root in roots:
-        if not root or not strict(root, True):
+        if not root or os.path.islink(root):
             continue
         for filename in names:
             candidate = os.path.join(root, filename)
-            rel = os.path.relpath(candidate, root)
-            if rel.startswith("..") or rel == ".":
+            if os.path.islink(candidate) or not strict(candidate, False):
                 continue
-            cur = root
-            ok = True
-            parts = rel.split(os.sep)
-            for part in parts[:-1]:
-                cur = os.path.join(cur, part)
-                if not strict(cur, True):
-                    ok = False
-                    break
-            if ok and strict(candidate, False):
+            if ancestors_strict(os.path.dirname(candidate)):
                 return True
     return False
 for line in lines:

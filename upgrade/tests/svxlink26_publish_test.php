@@ -82,6 +82,9 @@ if (isset($rx['RX_Port1']['DTMF_SERIAL'])) {
 if (($rx['RX_Port1']['SQL_DET'] ?? '') !== 'CTCSS' || isset($rx['RX_Port1']['GPIO_SQL_PIN'])) {
 	fail('CTCSS squelch still wrote a GPIO pin');
 }
+if (($rx['RX_Port1']['DTMF_DEC_TYPE'] ?? '') !== 'INTERNAL') {
+	fail('present capture changed the DTMF decoder');
+}
 $kept = SVXLink::ctcssLevelDbfs('-18');
 if ($kept !== '-20') {
 	fail('a level hotter than -20 dBFS was published');
