@@ -82,7 +82,7 @@ if (isset($alert)) { echo $alert; }
 
 ?>
 <div class="alert alert-danger">
-<strong>NOTE: </strong> Advanced mode is not intended for novice users. It is still under development and some functions may not work as expected.
+<strong>NOTE: </strong> Advanced mode is not intended for novice users. It is still under development and some functions may not work as expected. The text below is published as written. A missing Pi-Repeater board or a missing sound card does not get the degraded fallback.
 </div>
 <?php
 

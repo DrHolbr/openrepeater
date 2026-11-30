@@ -375,6 +375,38 @@ class SVXLink {
 		);
 	}
 
+	public function sealPublishedConfig($config) {
+		if (!is_array($config)) {
+			return $config;
+		}
+		foreach ($this->portsArray as $portNum => $port) {
+			if (!$this->portCaptureMissing($portNum)) {
+				continue;
+			}
+			$rxName = 'RX_Port' . $portNum;
+			if (isset($config[$rxName]) && is_array($config[$rxName])) {
+				$config[$rxName] = $this->forceCaptureMissingRx($config[$rxName]);
+			}
+			foreach (array('ORP_RepeaterLogic_Port' . $portNum, 'ORP_SimplexLogic_Port' . $portNum) as $logicName) {
+				if (isset($config[$logicName]) && is_array($config[$logicName])) {
+					$config[$logicName] = $this->stripInbandOpen($config[$logicName]);
+				}
+			}
+		}
+		return $config;
+	}
+
+	private function forceCaptureMissingRx($section) {
+		$section = array_merge($section, $this->heldClosedSquelch());
+		$section['DTMF_DEC_TYPE'] = 'NONE';
+		$section['SEL5_DEC_TYPE'] = 'NONE';
+		$section['1750_MUTING'] = '0';
+		$section['IB_AFSK_ENABLE'] = '0';
+		$section['OB_AFSK_ENABLE'] = '0';
+		unset($section['DTMF_SERIAL']);
+		return $this->stripInbandOpen($section);
+	}
+
 	private function portCaptureMissing($curPort) {
 		if (!isset($this->portsArray[$curPort]['rxAudioDev'])) {
 			return true;

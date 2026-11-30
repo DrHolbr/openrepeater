@@ -162,6 +162,7 @@ switch ($settings['orp_Mode']) {
 
 
 		// WRITE CONFIGURATION & TCL FILES
+		$config_array = $classSVXLink->sealPublishedConfig($config_array);
 		$classSVXLink->write_config($config_array, 'svxlink.conf', 'ini');
  		$classSVXLink->write_config($logicOverride, 'Logic.tcl', 'text');
 		$classSVXLink->write_config($gpioConfigFile, 'gpio.conf', 'text');
@@ -200,6 +201,7 @@ switch ($settings['orp_Mode']) {
  		$logicOverride = $classSVXLinkTCL->logic_override();
 
 		// WRITE CONFIGURATION & TCL FILES
+		$config_array = $classSVXLink->sealPublishedConfig($config_array);
 		$classSVXLink->write_config($config_array, 'svxlink.conf', 'ini');
  		$classSVXLink->write_config($logicOverride, 'Logic.tcl', 'text');
 		$classSVXLink->write_config($gpioConfigFile, 'gpio.conf', 'text');

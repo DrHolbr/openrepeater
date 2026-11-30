@@ -122,6 +122,9 @@ $settings = $Database->get_settings();
 <?php } ?>
 <?php echo GpioMap::degradedBannerHtml(); ?>
 <?php echo AudioMap::degradedBannerHtml(); ?>
+<?php if (isset($settings['orp_Mode']) && $settings['orp_Mode'] === 'advanced') { ?>
+	<div class="alert">Advanced mode writes svxlink.conf as entered. A missing Pi-Repeater board or a missing sound card does not get the degraded fallback.</div>
+<?php } ?>
 
 	<div class="server_bar_wrap"<?php if ($updateFlage == false) { echo ' style="display: none;"'; } ?>>
 	<div class="server_bar">

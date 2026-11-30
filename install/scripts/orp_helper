@@ -1650,63 +1650,116 @@ def plugin_so(name):
     ):
         roots.append(prefix + rel)
     # The plugin file and its immediate directory must be a real root-owned
-    # object and not group- or world-writable. Ancestors up to / may be
-    # group-writable, because Debian ships /usr/local and /usr/local/lib as
-    # 2775 root:staff. A group-writable ancestor is accepted only when its
-    # group is gid 0, or the group has no member other than root: no
-    # supplementary member in /etc/group and no other account with that
-    # primary gid in /etc/passwd. Symlinks, a non-root owner, and
-    # world-writable directories are refused at every level.
+    # object and not group- or world-writable. Ancestors are walked up to /
+    # (or to ORP_PLUGIN_WALK_ROOT during the bench harness, so a test can
+    # use a fixture tree and never chmod the host). A group-writable
+    # ancestor is accepted only from the files in /etc/group and /etc/passwd:
+    # gid 0 with an empty member field on every line for that gid and no
+    # account other than root using it as a primary gid, or exactly one
+    # line named staff with an empty member field and no account using that
+    # gid as a primary gid. Any other memberless group is refused. Every
+    # line with the gid is counted, so a duplicate gid line is not ignored.
+    # A '+' or '-' NSS compat line, or an nsswitch.conf passwd/group source
+    # other than files (ldap, sss, systemd, userdb, compat), refuses the
+    # group-writable ancestor. Symlinks, a non-root owner, and world-writable
+    # directories are refused at every level.
     def account_files():
         group_path = "/etc/group"
         passwd_path = "/etc/passwd"
+        nss_path = "/etc/nsswitch.conf"
         if os.environ.get("ORP_BENCH_TEST_HARNESS") == "1":
             group_path = os.environ.get("ORP_GROUP_FILE") or group_path
             passwd_path = os.environ.get("ORP_PASSWD_FILE") or passwd_path
-        return group_path, passwd_path
-    def group_root_only(gid):
-        if gid == 0:
+            nss_path = os.environ.get("ORP_NSSWITCH_FILE") or nss_path
+        return group_path, passwd_path, nss_path
+    def read_lines(path):
+        try:
+            handle = open(path, "r", encoding="utf-8", errors="replace")
+        except OSError:
+            return None
+        with handle:
+            return handle.read().splitlines()
+    def files_only_nss(nss_lines):
+        if nss_lines is None:
+            return False
+        seen = set()
+        for raw in nss_lines:
+            line = raw.split("#", 1)[0].strip()
+            if not line or ":" not in line:
+                continue
+            key, _, rest = line.partition(":")
+            key = key.strip()
+            if key not in ("passwd", "group"):
+                continue
+            sources = [tok for tok in rest.split() if not tok.startswith("[")]
+            if sources != ["files"]:
+                return False
+            seen.add(key)
+        return seen == {"passwd", "group"}
+    def compat_line(lines):
+        if lines is None:
             return True
-        group_path, passwd_path = account_files()
-        found = False
-        try:
-            group_lines = open(group_path, "r", encoding="utf-8", errors="replace")
-        except OSError:
+        for raw in lines:
+            text = raw.strip()
+            if not text or text.startswith("#"):
+                continue
+            name = text.split(":", 1)[0]
+            if name.startswith("+") or name.startswith("-"):
+                return True
+        return False
+    def group_rows(lines, gid):
+        rows = []
+        for raw in lines:
+            text = raw.strip()
+            if not text or text.startswith("#"):
+                continue
+            parts = text.split(":")
+            if len(parts) < 4:
+                continue
+            try:
+                line_gid = int(parts[2])
+            except ValueError:
+                continue
+            if line_gid != gid:
+                continue
+            members = [member for member in parts[3].split(",") if member]
+            rows.append((parts[0], members))
+        return rows
+    def primary_users(lines, gid):
+        users = []
+        for raw in lines:
+            text = raw.strip()
+            if not text or text.startswith("#"):
+                continue
+            parts = text.split(":")
+            if len(parts) < 4:
+                continue
+            try:
+                primary = int(parts[3])
+            except ValueError:
+                continue
+            if primary == gid:
+                users.append(parts[0])
+        return users
+    def group_writable_ok(gid):
+        group_path, passwd_path, nss_path = account_files()
+        if not files_only_nss(read_lines(nss_path)):
             return False
-        with group_lines:
-            for line in group_lines:
-                parts = line.rstrip("\n").split(":")
-                if len(parts) < 4:
-                    continue
-                try:
-                    line_gid = int(parts[2])
-                except ValueError:
-                    continue
-                if line_gid != gid:
-                    continue
-                found = True
-                for member in parts[3].split(","):
-                    if member and member != "root":
-                        return False
-                break
-        if not found:
+        group_lines = read_lines(group_path)
+        passwd_lines = read_lines(passwd_path)
+        if compat_line(group_lines) or compat_line(passwd_lines):
             return False
-        try:
-            passwd_lines = open(passwd_path, "r", encoding="utf-8", errors="replace")
-        except OSError:
+        rows = group_rows(group_lines, gid)
+        if not rows:
             return False
-        with passwd_lines:
-            for line in passwd_lines:
-                parts = line.rstrip("\n").split(":")
-                if len(parts) < 4:
-                    continue
-                try:
-                    primary = int(parts[3])
-                except ValueError:
-                    continue
-                if primary == gid and parts[0] != "root":
-                    return False
-        return True
+        owners = primary_users(passwd_lines, gid)
+        if gid == 0:
+            if any(members for _name, members in rows):
+                return False
+            return owners == [] or owners == ["root"]
+        if len(rows) != 1 or rows[0][0] != "staff" or rows[0][1]:
+            return False
+        return owners == []
     def lstat_owned(path, directory):
         try:
             st = os.lstat(path)
@@ -1738,14 +1791,25 @@ def plugin_so(name):
         if mode & 0o002:
             return False
         if mode & 0o020:
-            return group_root_only(st.st_gid)
+            return group_writable_ok(st.st_gid)
         return True
+    def walk_ceiling():
+        if os.environ.get("ORP_BENCH_TEST_HARNESS") == "1":
+            root = os.environ.get("ORP_PLUGIN_WALK_ROOT", "")
+            if root.startswith("/") and ".." not in root.split("/"):
+                return os.path.abspath(root)
+        return "/"
     def ancestors_strict(start):
+        ceiling = walk_ceiling()
         cur = os.path.abspath(start)
+        if ceiling != "/":
+            prefix = ceiling.rstrip("/") + "/"
+            if cur != ceiling and not cur.startswith(prefix):
+                return False
         while True:
             if not ancestor_ok(cur):
                 return False
-            if cur == "/":
+            if cur == ceiling:
                 return True
             parent = os.path.dirname(cur)
             if parent == cur:

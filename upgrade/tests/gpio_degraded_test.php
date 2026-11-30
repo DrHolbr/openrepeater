@@ -224,7 +224,19 @@ $logicSettings['txTone'] = '';
 $published = new SVXLink($logicSettings, $missingRxPorts, array());
 $iniParts = $published->build_rx(1);
 $iniParts += $published->build_logic_repeater('ORP_RepeaterLogic_Port1', 1);
+$iniParts['ORP_RepeaterLogic_Port1']['OPEN_ON_1750'] = '500';
+$iniParts['ORP_RepeaterLogic_Port1']['OPEN_ON_SEL5'] = '12345';
+$iniParts['ORP_RepeaterLogic_Port1']['OPEN_ON_CTCSS'] = '100';
+$iniParts['ORP_RepeaterLogic_Port1']['OPEN_ON_DTMF'] = '*';
+$iniParts['RX_Port1']['DTMF_DEC_TYPE'] = 'INTERNAL';
+$iniParts['RX_Port1']['SEL5_DEC_TYPE'] = 'INTERNAL';
+$iniParts['RX_Port1']['SQL_DET'] = 'CTCSS';
+$iniParts = $published->sealPublishedConfig($iniParts);
 $ini = $published->build_ini($iniParts);
+$updateSource = file_get_contents($root . '/functions/svxlink_update.php');
+if (!is_string($updateSource) || strpos($updateSource, 'sealPublishedConfig') === false) {
+	fail('the publish path does not seal a capture-missing config');
+}
 if (!is_string($ini)) {
 	fail('capture-missing config was not built');
 }

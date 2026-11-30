@@ -106,12 +106,11 @@ ORP_TEST_TMPDIR="$walk_parent" orp_fixture_traverse "$walk_parent/created"
 [ "$(stat -c %a /var/tmp)" = "$vartmp_mode" ]
 [ "$(stat -c %a "$walk_parent/created")" = "711" ] || [ "$(stat -c %a "$walk_parent/created")" = "751" ]
 set +e
-ORP_TEST_TMPDIR="$walk_parent" orp_fixture_traverse /var/tmp >/tmp/orp-traverse-outside.txt 2>&1
+ORP_TEST_TMPDIR="$walk_parent" orp_fixture_traverse /var/tmp >"$walk_parent/traverse-outside.txt" 2>&1
 walk_rc=$?
 set -e
 [ "$walk_rc" -ne 0 ]
-grep -q 'outside the fixture' /tmp/orp-traverse-outside.txt
-rm -f /tmp/orp-traverse-outside.txt
+grep -q 'outside the fixture' "$walk_parent/traverse-outside.txt"
 rm -rf "$walk_parent"
 echo "ok: fixture traverse does not chmod the temp parent"
 set +e
