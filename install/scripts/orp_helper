@@ -1427,11 +1427,44 @@ function port_logic_name_ok() {
 }
 
 function modules_include() {
-	local file=$1 name=$2 line item
+	local file=$1 name=$2 line trimmed section item logics="" active=0
 	name=${name%.conf}
-	while IFS= read -r line; do
-		line=${line#MODULES=}
-		IFS=',' read -r -a items <<< "$line"
+	logics=$(sed -n 's/^[[:space:]]*LOGICS[[:space:]]*=[[:space:]]*//p' "$file" | head -n 1)
+	logics=${logics%\"}
+	logics=${logics#\"}
+	logics=${logics%\'}
+	logics=${logics#\'}
+	section=""
+	while IFS= read -r line || [ -n "$line" ]; do
+		trimmed="${line#"${line%%[![:space:]]*}"}"
+		case "$trimmed" in
+			\#*)
+				continue
+				;;
+			\[*\])
+				section=${trimmed#[}
+				section=${section%]}
+				section="${section%"${section##*[![:space:]]}"}"
+				continue
+				;;
+		esac
+		if [[ ! "$trimmed" =~ ^MODULES[[:space:]]*= ]]; then
+			continue
+		fi
+		active=0
+		IFS=',' read -r -a items <<< "$logics"
+		for item in "${items[@]}"; do
+			item="${item#"${item%%[![:space:]]*}"}"
+			item="${item%"${item##*[![:space:]]}"}"
+			if [ "$item" = "$section" ]; then
+				active=1
+			fi
+		done
+		if [ "$active" -ne 1 ]; then
+			continue
+		fi
+		trimmed=${trimmed#*=}
+		IFS=',' read -r -a items <<< "$trimmed"
 		for item in "${items[@]}"; do
 			item="${item#"${item%%[![:space:]]*}"}"
 			item="${item%"${item##*[![:space:]]}"}"
@@ -1439,7 +1472,7 @@ function modules_include() {
 				return 0
 			fi
 		done
-	done < <(grep -E '^MODULES=' "$file" || true)
+	done < "$file"
 	return 1
 }
 
@@ -1552,7 +1585,7 @@ function armed_wiring_installed() {
 module_conf_one_section() { # root copy, staged basename
 	local want="[${2%.conf}]"
 	python3 - "$1" "$want" <<'PY'
-import os, re, sys
+import os, re, stat, sys
 path, want = sys.argv[1], sys.argv[2]
 sections = 0
 try:
@@ -1589,14 +1622,41 @@ def plugin_so(name):
         "/usr/lib/svxlink",
     ):
         roots.append(prefix + rel)
+    def strict(path, directory):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return False
+        mode = st.st_mode
+        if stat.S_ISLNK(mode):
+            return False
+        if directory:
+            if not stat.S_ISDIR(mode):
+                return False
+        elif not stat.S_ISREG(mode):
+            return False
+        if st.st_uid != 0:
+            return False
+        if mode & 0o022:
+            return False
+        return True
     for root in roots:
-        if not root or os.path.islink(root):
+        if not root or not strict(root, True):
             continue
         for filename in names:
             candidate = os.path.join(root, filename)
-            if os.path.islink(candidate):
+            rel = os.path.relpath(candidate, root)
+            if rel.startswith("..") or rel == ".":
                 continue
-            if os.path.isfile(candidate):
+            cur = root
+            ok = True
+            parts = rel.split(os.sep)
+            for part in parts[:-1]:
+                cur = os.path.join(cur, part)
+                if not strict(cur, True):
+                    ok = False
+                    break
+            if ok and strict(candidate, False):
                 return True
     return False
 for line in lines:
@@ -2068,14 +2128,55 @@ function install_gpio_degraded_state() {
 			echo "refused: gpio degraded note was not read" >&2
 			return 1
 		fi
-		if grep -E -v '^(PTT|COS|GPIO) [0-9]+$' "$note" | grep -q .; then
+		if grep -E -v '^(PTT|COS|GPIO) [0-9]+$|^COS held$' "$note" | grep -q .; then
 			rm -f "$note"
 			echo "refused: gpio degraded note is not a pin list" >&2
 			return 1
 		fi
-		if ! grep -E -q '^(PTT|COS|GPIO) [0-9]+$' "$note"; then
+		if ! grep -E -q '^(PTT|COS|GPIO) [0-9]+$|^COS held$' "$note"; then
 			rm -f "$note"
 			echo "refused: gpio degraded note is empty" >&2
+			return 1
+		fi
+		mkdir -p -- "$(dirname "$dest")"
+		cat "$note" > "$dest"
+		chmod 644 "$dest"
+		rm -f "$note"
+		return 0
+	fi
+	rm -f -- "$dest"
+}
+
+# The UI stages audio-degraded when a configured capture or playback device
+# is not in /proc/asound. Root installs that note, or removes it when the
+# sound card is present again.
+function install_audio_degraded_state() {
+	local stage src dest note
+	if [ "$(id -u)" -ne 0 ]; then
+		return 0
+	fi
+	stage=$(module_root_path /var/lib/openrepeater/staged)
+	dest=$(native_path /var/lib/openrepeater/audio-degraded)
+	src="$stage/audio-degraded"
+	if [ -L "$dest" ]; then
+		echo "refused: ${dest} is a symbolic link" >&2
+		return 1
+	fi
+	if [ -f "$src" ] && [ ! -L "$src" ]; then
+		note=$(mktemp)
+		if ! wwwdata_read_capped "$src" "$note"; then
+			rm -f "$note"
+			echo "refused: audio degraded note was not read" >&2
+			return 1
+		fi
+		if grep -E -v '^(RX|TX) [[:print:]]+$' "$note" | grep -q .; then
+			rm -f "$note"
+			echo "refused: audio degraded note is not a device list" >&2
+			return 1
+		fi
+		if ! grep -E -q '^(RX|TX) [[:print:]]+$' "$note"; then
+			rm -f "$note"
+			echo "refused: audio degraded note is empty" >&2
 			return 1
 		fi
 		mkdir -p -- "$(dirname "$dest")"
@@ -2275,6 +2376,10 @@ function config_publish {
 	rm -rf "${COMPANION_DIR:-}"
 	if ! install_gpio_degraded_state; then
 		echo "refused: gpio degraded state was not installed" >&2
+		return 1
+	fi
+	if ! install_audio_degraded_state; then
+		echo "refused: audio degraded state was not installed" >&2
 		return 1
 	fi
 	echo "published ${dest}"

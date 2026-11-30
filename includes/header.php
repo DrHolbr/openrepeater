@@ -117,7 +117,11 @@ $settings = $Database->get_settings();
 <?php if (isset($_GET['gpio_degraded'])) { ?>
 	<div class="alert alert-error">Built in degraded mode. Pi-Repeater board (MCP23017) not found. Reattach the board and rebuild.</div>
 <?php } ?>
+<?php if (isset($_GET['audio_degraded'])) { ?>
+	<div class="alert alert-error">Built in audio-degraded mode. A configured capture or playback device was not found. Attach the sound card and rebuild.</div>
+<?php } ?>
 <?php echo GpioMap::degradedBannerHtml(); ?>
+<?php echo AudioMap::degradedBannerHtml(); ?>
 
 	<div class="server_bar_wrap"<?php if ($updateFlage == false) { echo ' style="display: none;"'; } ?>>
 	<div class="server_bar">

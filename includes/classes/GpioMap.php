@@ -385,6 +385,9 @@ class GpioMap {
 	// Trixie 6.x gpiochip0 base is 512, so BCM 26 is sysfs 538 and must not be
 	// written as gpio26. SvxLink 26.05 opens the line itself when the type is GPIOD.
 	public static function resolvePublish($number, $active = 'high', $chips = null) {
+		if (is_string($number)) {
+			$number = trim($number);
+		}
 		if (!is_array($chips)) {
 			$chips = self::scanChips();
 		}
@@ -448,6 +451,10 @@ class GpioMap {
 			}
 			$fn = isset($row['function']) ? (string) $row['function'] : '';
 			$pin = isset($row['pin']) ? (string) $row['pin'] : '';
+			if ($fn === 'COS' && $pin === 'held') {
+				$lines[] = 'COS held';
+				continue;
+			}
 			if (!preg_match('/^(PTT|COS|GPIO)$/', $fn) || !preg_match('/^[0-9]+$/', $pin)) {
 				continue;
 			}
@@ -533,8 +540,15 @@ class GpioMap {
 		$functions = array();
 		$ptt = false;
 		$cos = false;
+		$held = false;
 		foreach (preg_split("/\r\n|\n|\r/", $body) as $line) {
-			if (preg_match('/^(PTT|COS|GPIO) ([0-9]+)$/', trim($line), $match) !== 1) {
+			$line = trim($line);
+			if ($line === 'COS held') {
+				$held = true;
+				$cos = true;
+				continue;
+			}
+			if (preg_match('/^(PTT|COS|GPIO) ([0-9]+)$/', $line, $match) !== 1) {
 				continue;
 			}
 			$functions[$match[1]] = true;
@@ -546,6 +560,9 @@ class GpioMap {
 			}
 		}
 		if ($functions === array()) {
+			if ($held) {
+				return '<div class="alert alert-error">' . htmlspecialchars('Receiver squelch held closed.', ENT_QUOTES, 'UTF-8') . '</div>';
+			}
 			return '';
 		}
 		$text = 'Pi-Repeater board (MCP23017) not found: ' . implode(', ', array_keys($functions)) . ' disabled. Reattach the board and rebuild.';
@@ -569,16 +586,9 @@ class GpioMap {
 			if (!is_array($port)) {
 				continue;
 			}
-			$rxMode = isset($port['rxMode']) ? strtolower((string) $port['rxMode']) : '';
-			$tone = isset($port['rxTone']) ? (string) $port['rxTone'] : '';
-			if ($rxMode !== '' && $rxMode !== 'vox' && $tone === '' && isset($port['rxGPIO']) && $port['rxGPIO'] !== '') {
-				$resolved = self::resolvePublish($port['rxGPIO'], isset($port['rxGPIO_active']) ? $port['rxGPIO_active'] : 'high', $chips);
-				if ($resolved['kind'] === 'unresolved') {
-					$resolved['role'] = 'SQL';
-					return $resolved;
-				}
-			}
-			if (isset($port['txGPIO']) && $port['txGPIO'] !== '') {
+			// An unresolved or blank COS pin is published held closed. It is
+			// not a hard failure and it is not SQL_DET=NONE.
+			if (isset($port['txGPIO']) && trim((string) $port['txGPIO']) !== '') {
 				$resolved = self::resolvePublish($port['txGPIO'], isset($port['txGPIO_active']) ? $port['txGPIO_active'] : 'high', $chips);
 				if ($resolved['kind'] === 'unresolved') {
 					$resolved['role'] = 'PTT';
@@ -598,10 +608,10 @@ class GpioMap {
 				continue;
 			}
 			$rxMode = isset($port['rxMode']) ? strtolower((string) $port['rxMode']) : '';
-			if ($rxMode !== '' && $rxMode !== 'vox' && isset($port['rxGPIO']) && $port['rxGPIO'] !== '') {
+			if ($rxMode !== '' && $rxMode !== 'vox' && isset($port['rxGPIO']) && trim((string) $port['rxGPIO']) !== '') {
 				return true;
 			}
-			if (isset($port['txGPIO']) && $port['txGPIO'] !== '') {
+			if (isset($port['txGPIO']) && trim((string) $port['txGPIO']) !== '') {
 				return true;
 			}
 		}
@@ -617,9 +627,44 @@ class GpioMap {
 			return 'MCP23017 absent, pin ' . $resolved['pin'] . ' offset ' . $resolved['offset'];
 		}
 		if ($resolved['kind'] === 'empty') {
-			return '';
+			return 'squelch held closed';
 		}
 		return 'unresolved ' . $resolved['pin'];
+	}
+
+	// Empty, whitespace, or unresolved COS with no CTCSS tone. A tone stays CTCSS.
+	public static function cosHeldClosed($port, $settingsTone = '') {
+		if (!is_array($port)) {
+			return false;
+		}
+		$rxMode = isset($port['rxMode']) ? strtolower(trim((string) $port['rxMode'])) : '';
+		if ($rxMode === '' || $rxMode === 'vox') {
+			return false;
+		}
+		$tone = trim((string) $settingsTone);
+		if ($tone === '' && isset($port['rxTone'])) {
+			$tone = trim((string) $port['rxTone']);
+		}
+		if ($tone !== '') {
+			return false;
+		}
+		$pin = isset($port['rxGPIO']) ? trim((string) $port['rxGPIO']) : '';
+		if ($pin === '') {
+			return true;
+		}
+		$resolved = self::resolvePublish($pin, isset($port['rxGPIO_active']) ? $port['rxGPIO_active'] : 'high');
+		return $resolved['kind'] === 'empty' || $resolved['kind'] === 'unresolved';
+	}
+
+	public static function rebuildQuery($gpioRows, $audioRows) {
+		$parts = array();
+		if (is_array($gpioRows) && $gpioRows !== array()) {
+			$parts[] = 'gpio_degraded=1';
+		}
+		if (is_array($audioRows) && $audioRows !== array()) {
+			$parts[] = 'audio_degraded=1';
+		}
+		return implode('&', $parts);
 	}
 
 	public static function readOnlyChipInfo($binary) {

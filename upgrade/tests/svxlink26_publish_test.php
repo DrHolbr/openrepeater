@@ -49,6 +49,13 @@ $modules = array(
 	array('moduleEnabled' => '1', 'svxlinkName' => 'AlertMode', 'svxlinkID' => '3', 'moduleKey' => '3'),
 	array('moduleEnabled' => '0', 'svxlinkName' => 'Help', 'svxlinkID' => '1', 'moduleKey' => '1'),
 );
+$asound = $tmp . '/asound-svx26-' . getmypid();
+if (!mkdir($asound, 0755, true) && !is_dir($asound)) {
+	fail('asound');
+}
+file_put_contents($asound . '/cards', " 0 [Headphones     ]: test - test\n                      test\n");
+file_put_contents($asound . '/pcm', "00-00: test : test : playback 1 : capture 1\n");
+putenv('ORP_PROC_ASOUND=' . $asound);
 $svx = new SVXLink($settings, $ports, $modules);
 $logic = $svx->build_logic_repeater('ORP_RepeaterLogic_Port1', 1);
 $section = $logic['ORP_RepeaterLogic_Port1'];

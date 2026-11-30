@@ -97,9 +97,14 @@
 			<!-- content starts -->
 			<?php
 			require_once __DIR__ . '/../../includes/classes/GpioMap.php';
+			require_once __DIR__ . '/../../includes/classes/AudioMap.php';
 			if (isset($_GET['gpio_degraded'])) {
 				echo '<div class="alert alert-error">Built in degraded mode. Pi-Repeater board (MCP23017) not found. Reattach the board and rebuild.</div>';
 			}
+			if (isset($_GET['audio_degraded'])) {
+				echo '<div class="alert alert-error">Built in audio-degraded mode. A configured capture or playback device was not found. Attach the sound card and rebuild.</div>';
+			}
 			echo GpioMap::degradedBannerHtml();
+			echo AudioMap::degradedBannerHtml();
 			?>
 			<?php } ?>

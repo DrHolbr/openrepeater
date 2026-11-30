@@ -7,7 +7,11 @@ ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 . "$ROOT_DIR/upgrade/tests/lib/fixture_tmpdir.sh"
 orp_use_fixture_tmpdir
 tmp=$(orp_mktemp_dir)
-trap 'orp_cleanup_fixture "$tmp"' EXIT
+cleanup() {
+	sudo -n chown -R "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true
+	orp_cleanup_fixture "$tmp"
+}
+trap cleanup EXIT
 
 sed -n '/^module_conf_one_section()/,/^}/p' "$ROOT_DIR/install/scripts/orp_helper" > "$tmp/fn.sh"
 # shellcheck disable=SC1091
@@ -89,34 +93,82 @@ check "$tmp/plugin-missing.conf" ModuleEchoLink.conf fail
 moddir=$tmp/modules
 mkdir -p "$moddir"
 printf 'so\n' > "$moddir/ModuleEchoLink.so"
-printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=EchoLink' > "$tmp/plugin-ok.conf"
-ORP_SVXLINK_MODULE_DIR="$moddir" check "$tmp/plugin-ok.conf" ModuleEchoLink.conf pass
 ln -s /tmp/not-a-module "$moddir/ModuleOther.so"
+chmod 755 "$moddir"
+chmod 644 "$moddir/ModuleEchoLink.so"
+sudo -n chown root:root "$moddir" "$moddir/ModuleEchoLink.so"
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=EchoLink' > "$tmp/plugin-ok.conf"
+ORP_SVXLINK_MODULE_DIR="$moddir" ORP_ROOT="$tmp/no-such-root" check "$tmp/plugin-ok.conf" ModuleEchoLink.conf pass
 printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=Other' > "$tmp/plugin-link.conf"
-ORP_SVXLINK_MODULE_DIR="$moddir" check "$tmp/plugin-link.conf" ModuleEchoLink.conf fail
+ORP_SVXLINK_MODULE_DIR="$moddir" ORP_ROOT="$tmp/no-such-root" check "$tmp/plugin-link.conf" ModuleEchoLink.conf fail
+
+badroot=$tmp/bad-plugin
+mkdir -p "$badroot"
+printf 'x\n' > "$badroot/ModuleOrpFixtureReject.so"
+chmod 777 "$badroot"
+chmod 666 "$badroot/ModuleOrpFixtureReject.so"
+printf '%s\n' '[ModuleEchoLink]' 'NAME=EchoLink' 'PLUGIN_NAME=OrpFixtureReject' > "$tmp/plugin-open.conf"
+ORP_SVXLINK_MODULE_DIR="$badroot" ORP_ROOT="$tmp/no-such-root" check "$tmp/plugin-open.conf" ModuleEchoLink.conf fail
+echo "ok: plugin_so refuses a non-root group-writable module"
 
 libroot=$tmp/pi-lib
 mkdir -p "$libroot/usr/local/lib/svxlink"
 printf 'tcl\n' > "$libroot/usr/local/lib/svxlink/ModuleTcl.so"
+chmod 755 "$libroot/usr/local/lib/svxlink"
+chmod 644 "$libroot/usr/local/lib/svxlink/ModuleTcl.so"
+sudo -n chown root:root "$libroot/usr/local/lib/svxlink" "$libroot/usr/local/lib/svxlink/ModuleTcl.so"
 printf '%s\n' '[ModuleAlertMode]' 'NAME=AlertMode' 'ID=3' 'TIMEOUT=60' 'PLUGIN_NAME=Tcl' > "$tmp/tcl-local.conf"
 (
 	unset ORP_SVXLINK_MODULE_DIR
 	ORP_ROOT="$libroot" check "$tmp/tcl-local.conf" ModuleAlertMode.conf pass
 )
 echo "ok: plugin_so finds ModuleTcl.so under /usr/local/lib/svxlink"
+sudo -n ln -s ModuleTcl.so "$libroot/usr/local/lib/svxlink/ModuleLink.so"
+printf '%s\n' '[ModuleAlertMode]' 'NAME=AlertMode' 'PLUGIN_NAME=Link' > "$tmp/tcl-link.conf"
+(
+	unset ORP_SVXLINK_MODULE_DIR
+	ORP_ROOT="$libroot" check "$tmp/tcl-link.conf" ModuleAlertMode.conf fail
+)
+linkroot=$tmp/svxlink-link
+ln -s "$libroot/usr/local/lib/svxlink" "$linkroot"
+ORP_SVXLINK_MODULE_DIR="$linkroot" ORP_ROOT="$tmp/no-such-root" check "$tmp/tcl-local.conf" ModuleAlertMode.conf fail
+echo "ok: plugin_so refuses a symlinked module and a symlinked search root"
 
 sed -n '/^function modules_include()/,/^}/p' "$ROOT_DIR/install/scripts/orp_helper" > "$tmp/modules.sh"
 # shellcheck disable=SC1091
 . "$tmp/modules.sh"
-printf 'MODULES=ModuleHelp\n' > "$tmp/modules.conf"
-if ! modules_include "$tmp/modules.conf" ModuleHelp.conf; then
-	echo "FAIL: ModuleHelp was not in MODULES" >&2
-	exit 1
-fi
+cat > "$tmp/modules.conf" <<'EOF'
+[GLOBAL]
+LOGICS=ORP_RepeaterLogic_Port1
+MODULES=ModuleAlertMode
+
+[ORP_RepeaterLogic_Port1]
+MODULES=ModuleHelp
+
+[Other]
+MODULES=ModuleAlertMode
+EOF
 if modules_include "$tmp/modules.conf" ModuleAlertMode.conf; then
-	echo "FAIL: a disabled ModuleAlertMode.conf was treated as published" >&2
+	echo "FAIL: MODULES= in GLOBAL installed ModuleAlertMode.conf" >&2
 	exit 1
 fi
+if ! modules_include "$tmp/modules.conf" ModuleHelp.conf; then
+	echo "FAIL: ModuleHelp in the active logic section was not published" >&2
+	exit 1
+fi
+cat > "$tmp/modules-active.conf" <<'EOF'
+[GLOBAL]
+LOGICS=ORP_RepeaterLogic_Port1
+MODULES=ModuleHelp
+
+[ORP_RepeaterLogic_Port1]
+MODULES=ModuleAlertMode
+EOF
+if ! modules_include "$tmp/modules-active.conf" ModuleAlertMode.conf; then
+	echo "FAIL: ModuleAlertMode in the active logic section was not published" >&2
+	exit 1
+fi
+# shellcheck disable=SC2016
 grep -q 'ignored staged ${name}: not named in MODULES' "$ROOT_DIR/install/scripts/orp_helper"
 echo "ok: a staged module that is not in MODULES is not published"
 

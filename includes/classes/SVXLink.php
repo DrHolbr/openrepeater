@@ -4,6 +4,7 @@
 #####################################################################################################
 
 require_once __DIR__ . '/GpioMap.php';
+require_once __DIR__ . '/AudioMap.php';
 
 class SVXLink {
 
@@ -16,6 +17,7 @@ class SVXLink {
 	private $orpFileHeader;
 	private $publishFailed = false;
 	private $moduleConflict = '';
+	private $audioDegraded = array();
 	private $identificationGate = false;
     private $web_path = '/var/www/openrepeater/';	
 
@@ -250,6 +252,11 @@ class SVXLink {
 
 	public function build_rx($curPort) {
 		list($audioDevice, $audioChannel) = $this->audioDeviceParts($this->portsArray[$curPort]['rxAudioDev']);
+		$captureMissing = !AudioMap::hasEndpoint($audioDevice, 'capture');
+		if ($captureMissing) {
+			$this->noteAudio('RX', $audioDevice);
+			$audioDevice = AudioMap::rxFallback($curPort);
+		}
 		
 		$rx_array['RX_Port'.$curPort] = [
 			'TYPE' => 'Local',
@@ -257,7 +264,11 @@ class SVXLink {
 			'AUDIO_CHANNEL' => $audioChannel,
 		];
 	
-		if (strtolower($this->portsArray[$curPort]['rxMode']) == 'vox') {
+		if ($captureMissing) {
+			// No capture device: do not publish the missing ALSA name, and do
+			// not leave CTCSS on a receiver that cannot hear.
+			$rx_array['RX_Port'.$curPort] += $this->heldClosedSquelch();
+		} elseif (strtolower($this->portsArray[$curPort]['rxMode']) == 'vox') {
 			// VOX Squelch Mode
 			$rx_array['RX_Port'.$curPort] += [
 				'SQL_DET' => $this->settingsArray['rxTone'] ? 'CTCSS' : 'VOX',
@@ -282,31 +293,14 @@ class SVXLink {
 					'SQL_GPIOD_LINE' => $resolved['line'],
 					'SQL_HANGTIME' => '10',
 				];
-			} elseif ($resolved['kind'] === 'absent_expander' || $resolved['kind'] === 'empty') {
-				// 26.05.2 has no SQL_DET=NONE. VOX_THRESH is a short and
-				// 32767 is its maximum: the window must average 10.7 squared
-				// full scale. Deemphasis feeds the squelch with +12 dB
-				// (Emphasis.h outputGain), so a clipped low tone or a pinned DC
-				// input opens it. DEEMPHASIS=0 leaves only the 48k->16k
-				// decimator, whose |h| sum is 1.79, so the peak is 3.2 squared
-				// full scale and the window cannot reach 10.7.
-				// This key is set before the shared block, so += keeps it.
-				$rx_array['RX_Port'.$curPort] += [
-					'SQL_DET' => 'VOX',
-					'VOX_FILTER_DEPTH' => '150',
-					'VOX_THRESH' => '32767',
-					'DEEMPHASIS' => '0',
-					'SQL_HANGTIME' => '10',
-				];
 			} else {
-				$rx_array['RX_Port'.$curPort] += [
-					'SQL_DET' => 'NONE',
-					'SQL_HANGTIME' => '10',
-				];
+				// empty, whitespace, unresolved, and a missing expander.
+				// 26.05.2 has no SQL_DET=NONE.
+				$rx_array['RX_Port'.$curPort] += $this->heldClosedSquelch();
 			}
 		}
 
-		if ($this->settingsArray['rxTone']) {
+		if (!$captureMissing && $this->settingsArray['rxTone']) {
 			$rx_array['RX_Port'.$curPort] += [
 				'CTCSS_FQ' => $this->settingsArray['rxTone'],
 				'CTCSS_OPEN_THRESH' => $this->settingsArray['rxCtcssOpenThresh'] ?: '10',
@@ -342,16 +336,51 @@ class SVXLink {
 	# Build TX Port
 	###############################################
 
+	private function heldClosedSquelch() {
+		// 26.05.2 has no SQL_DET=NONE. VOX_THRESH is a short and
+		// 32767 is its maximum: the window must average 10.7 squared
+		// full scale. Deemphasis feeds the squelch with +12 dB
+		// (Emphasis.h outputGain), so a clipped low tone or a pinned DC
+		// input opens it. DEEMPHASIS=0 leaves only the 48k->16k
+		// decimator, whose |h| sum is 1.79, so the peak is 3.2 squared
+		// full scale and the window cannot reach 10.7.
+		// This key is set before the shared block, so += keeps it.
+		return array(
+			'SQL_DET' => 'VOX',
+			'VOX_FILTER_DEPTH' => '150',
+			'VOX_THRESH' => '32767',
+			'DEEMPHASIS' => '0',
+			'SQL_HANGTIME' => '10',
+		);
+	}
+
+	private function noteAudio($direction, $device) {
+		$this->audioDegraded[] = array(
+			'direction' => $direction,
+			'device' => (string) $device,
+		);
+	}
+
+	public function audioDegradedRows() {
+		return $this->audioDegraded;
+	}
+
 	public function build_tx($curPort) {
 		list($audioDevice, $audioChannel) = $this->audioDeviceParts($this->portsArray[$curPort]['txAudioDev']);
+		$playbackMissing = !AudioMap::hasEndpoint($audioDevice, 'playback');
+		if ($playbackMissing) {
+			$this->noteAudio('TX', $audioDevice);
+			$audioDevice = AudioMap::txFallback($curPort);
+		}
 	
 		$pin = isset($this->portsArray[$curPort]['txGPIO']) ? $this->portsArray[$curPort]['txGPIO'] : '';
 		$active = isset($this->portsArray[$curPort]['txGPIO_active']) ? $this->portsArray[$curPort]['txGPIO_active'] : 'high';
 		$resolved = GpioMap::resolvePublish($pin, $active);
 		// A missing MCP23017 leaves PTT as NONE for this run. It is not
-		// moved to another pin, and it is not SERIAL.
+		// moved to another pin, and it is not SERIAL. A missing playback
+		// device is also NONE: the UDP stand-in must not key the transmitter.
 		$ptt = array('PTT_TYPE' => 'NONE');
-		if ($resolved['kind'] === 'gpiod') {
+		if (!$playbackMissing && $resolved['kind'] === 'gpiod') {
 			$ptt = array(
 				'PTT_TYPE' => 'GPIOD',
 				'PTT_GPIOD_CHIP' => $resolved['chip'],

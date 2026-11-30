@@ -14,7 +14,7 @@ if [ "${ORP_PUBLISH_INNER:-}" = 1 ]; then
 	mkdir -p /var/lib/openrepeater/staged
 	mount --bind "$ORP_PUBLISH_LIVE/var/lib/openrepeater/staged" /var/lib/openrepeater/staged
 	setpriv --reuid=www-data --regid=www-data --init-groups -- \
-		env ORP_GPIO_SYSFS="$ORP_GPIO_SYSFS" \
+		env ORP_GPIO_SYSFS="$ORP_GPIO_SYSFS" ORP_PROC_ASOUND="$ORP_PROC_ASOUND" \
 		php "$ROOT_DIR/upgrade/tests/publish_real_config_test.php" "$ROOT_DIR"
 	exit
 fi
@@ -62,8 +62,13 @@ ln -s devices/soc "$sys/gpiochip512"
 ln -s devices/firmware "$sys/gpiochip566"
 chmod -R a+rX "$sys"
 orp_fixture_traverse "$sys"
+asound="$tmp/asound"
+mkdir -p "$asound"
+printf ' 0 [Headphones     ]: test - test\n                      test\n' > "$asound/cards"
+printf '00-00: test : test : playback 1 : capture 1\n' > "$asound/pcm"
+chmod -R a+rX "$asound"
 
-sudo -n unshare --mount env ORP_PUBLISH_INNER=1 ORP_PUBLISH_LIVE="$live" ORP_GPIO_SYSFS="$sys" \
+sudo -n unshare --mount env ORP_PUBLISH_INNER=1 ORP_PUBLISH_LIVE="$live" ORP_GPIO_SYSFS="$sys" ORP_PROC_ASOUND="$asound" \
 	bash "$ROOT_DIR/upgrade/tests/publish_real_config_test.sh"
 if [ -e "$live/etc/svxlink/svxlink.conf" ] || [ -e "$live/etc/svxlink/gpio.conf" ]; then
 	echo "FAIL: www-data wrote a root-owned svxlink directory" >&2

@@ -36,6 +36,27 @@ plant_chip($with, 'gpiochip512', 'soc', 'pinctrl-bcm2835', '512', '54', 'gpiochi
 plant_chip($with, 'gpiochip600', 'mcp', 'mcp23017', '600', '16', 'gpiochip2');
 putenv('ORP_GPIO_SYSFS=' . $sys);
 
+function plant_asound($dir, $pcm, $cards = null) {
+	if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
+		fail('asound ' . $dir);
+	}
+	if ($cards === null) {
+		$cards = " 0 [Headphones     ]: test - test\n                      test\n";
+	}
+	file_put_contents($dir . '/cards', $cards);
+	file_put_contents($dir . '/pcm', $pcm);
+}
+
+$duplex = $tmp . '/asound-duplex-' . getmypid();
+$playbackOnly = $tmp . '/asound-play-' . getmypid();
+$captureOnly = $tmp . '/asound-cap-' . getmypid();
+$noCard = $tmp . '/asound-none-' . getmypid();
+plant_asound($duplex, "00-00: test : test : playback 1 : capture 1\n");
+plant_asound($playbackOnly, "00-00: test : test : playback 1\n");
+plant_asound($captureOnly, "00-00: test : test : capture 1\n");
+plant_asound($noCard, "", "");
+putenv('ORP_PROC_ASOUND=' . $duplex);
+
 $settings = array(
 	'callSign' => 'W1AW',
 	'txTailValueSec' => '1',
@@ -104,16 +125,38 @@ $emptySection = $emptyRx['RX_Port1'];
 if (($emptySection['SQL_DET'] ?? '') !== 'VOX' || ($emptySection['VOX_THRESH'] ?? '') !== '32767' || ($emptySection['DEEMPHASIS'] ?? '') !== '0' || ($emptySection['VOX_FILTER_DEPTH'] ?? '') !== '150') {
 	fail('empty rxGPIO was not a held-closed VOX: ' . json_encode($emptySection));
 }
-if (($emptySection['SQL_DET'] ?? '') === 'NONE') {
-	fail('empty rxGPIO published SQL_DET=NONE');
+if (($emptySection['SQL_DET'] ?? '') === 'NONE' || ($emptySection['AUDIO_DEV'] ?? '') !== 'alsa:plughw:0') {
+	fail('empty rxGPIO published SQL_DET=NONE or replaced a present capture device');
+}
+if (!GpioMap::cosHeldClosed($emptyPorts[1], '')) {
+	fail('empty COS was not marked held closed');
+}
+$unresolvedPorts = $emptyPorts;
+$unresolvedPorts[1]['rxGPIO'] = '999';
+$unresolvedRx = (new SVXLink($settings, $unresolvedPorts, array()))->build_rx(1);
+$unresolvedSection = $unresolvedRx['RX_Port1'];
+if (($unresolvedSection['SQL_DET'] ?? '') !== 'VOX' || ($unresolvedSection['VOX_THRESH'] ?? '') !== '32767' || ($unresolvedSection['DEEMPHASIS'] ?? '') !== '0' || ($unresolvedSection['SQL_DET'] ?? '') === 'NONE') {
+	fail('unresolved rxGPIO was not a held-closed VOX: ' . json_encode($unresolvedSection));
+}
+$spacePorts = $emptyPorts;
+$spacePorts[1]['rxGPIO'] = " \t";
+$spaceRx = (new SVXLink($settings, $spacePorts, array()))->build_rx(1);
+if (($spaceRx['RX_Port1']['SQL_DET'] ?? '') !== 'VOX' || ($spaceRx['RX_Port1']['SQL_DET'] ?? '') === 'NONE' || ($spaceRx['RX_Port1']['VOX_THRESH'] ?? '') !== '32767') {
+	fail('whitespace rxGPIO was not a held-closed VOX: ' . json_encode($spaceRx['RX_Port1']));
+}
+if (GpioMap::publishSummary('', 'high') !== 'squelch held closed' || GpioMap::publishSummary('   ', 'high') !== 'squelch held closed') {
+	fail('empty COS summary did not say squelch held closed');
 }
 $toneSettings = $settings;
 $toneSettings['rxTone'] = '100.0';
 $toneSettings['rxCtcssOpenThresh'] = '10';
 $toneSettings['rxCtcssCloseThresh'] = '5';
 $toneRx = (new SVXLink($toneSettings, $emptyPorts, array()))->build_rx(1);
-if (($toneRx['RX_Port1']['SQL_DET'] ?? '') !== 'CTCSS' || ($toneRx['RX_Port1']['SQL_DET'] ?? '') === 'VOX') {
+if (($toneRx['RX_Port1']['SQL_DET'] ?? '') !== 'CTCSS' || ($toneRx['RX_Port1']['DEEMPHASIS'] ?? '') !== '1' || ($toneRx['RX_Port1']['AUDIO_DEV'] ?? '') !== 'alsa:plughw:0') {
 	fail('CTCSS-only publish changed: ' . json_encode($toneRx['RX_Port1']));
+}
+if (GpioMap::cosHeldClosed($emptyPorts[1], '100.0')) {
+	fail('CTCSS-only was marked held closed');
 }
 $sqlite = new SQLite3($db);
 $after = $sqlite->querySingle("SELECT rxGPIO || ',' || txGPIO || ',' || portLabel FROM ports WHERE portNum=1");
@@ -146,5 +189,81 @@ $cosHtml = GpioMap::degradedBannerHtml();
 if (strpos($cosHtml, 'squelch held closed') === false) {
 	fail('COS banner was ' . $cosHtml);
 }
+$heldBody = GpioMap::degradedStateBody(array(array('function' => 'COS', 'pin' => 'held')));
+if ($heldBody !== "COS held\n") {
+	fail('empty COS state was ' . json_encode($heldBody));
+}
+file_put_contents($note, $heldBody);
+$heldHtml = GpioMap::degradedBannerHtml();
+if (strpos($heldHtml, 'squelch held closed') === false) {
+	fail('empty COS banner was ' . $heldHtml);
+}
+putenv('ORP_PROC_ASOUND=' . $playbackOnly);
+$missingRxPorts = $ports;
+$missingRxPorts[1]['rxGPIO'] = '26';
+$missingRxPorts[1]['txGPIO'] = '18';
+$missingTone = $toneSettings;
+$missingRx = (new SVXLink($missingTone, $missingRxPorts, array()))->build_rx(1);
+$missingSection = $missingRx['RX_Port1'];
+if (($missingSection['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47901' || strpos((string) ($missingSection['AUDIO_DEV'] ?? ''), 'alsa') !== false) {
+	fail('missing capture did not publish UDP: ' . json_encode($missingSection));
+}
+if (($missingSection['SQL_DET'] ?? '') !== 'VOX' || ($missingSection['VOX_THRESH'] ?? '') !== '32767' || ($missingSection['DEEMPHASIS'] ?? '') !== '0' || ($missingSection['VOX_FILTER_DEPTH'] ?? '') !== '150' || ($missingSection['SQL_DET'] ?? '') === 'NONE' || ($missingSection['SQL_DET'] ?? '') === 'CTCSS') {
+	fail('missing capture was not a held-closed VOX: ' . json_encode($missingSection));
+}
+$rxBuilder = new SVXLink($missingTone, $missingRxPorts, array());
+$rxBuilder->build_rx(1);
+$missingRows = $rxBuilder->audioDegradedRows();
+if ($missingRows === array() || ($missingRows[0]['direction'] ?? '') !== 'RX' || ($missingRows[0]['device'] ?? '') !== 'alsa:plughw:0') {
+	fail('missing capture was not recorded: ' . json_encode($missingRows));
+}
+putenv('ORP_PROC_ASOUND=' . $captureOnly);
+$txBuilder = new SVXLink($settings, $ports, array());
+$missingTx = $txBuilder->build_tx(1);
+$txSection = $missingTx['TX_Port1'];
+if (($txSection['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47801' || ($txSection['PTT_TYPE'] ?? '') !== 'NONE') {
+	fail('missing playback did not publish a UDP sink and PTT NONE: ' . json_encode($txSection));
+}
+foreach (array('PTT_PIN', 'PTT_PORT', 'PTT_SERIAL', 'PTT_GPIOD_LINE', 'PTT_GPIOD_CHIP', 'PTT_GPIO') as $key) {
+	if (isset($txSection[$key])) {
+		fail('missing playback added ' . $key);
+	}
+}
+$txRows = $txBuilder->audioDegradedRows();
+if (($txRows[0]['direction'] ?? '') !== 'TX' || ($txRows[0]['device'] ?? '') !== 'alsa:plughw:0') {
+	fail('missing playback was not recorded: ' . json_encode($txRows));
+}
+putenv('ORP_PROC_ASOUND=' . $noCard);
+$both = new SVXLink($settings, $ports, array());
+$bothRx = $both->build_rx(1);
+$bothTx = $both->build_tx(1);
+if (($bothRx['RX_Port1']['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47901' || ($bothRx['RX_Port1']['SQL_DET'] ?? '') !== 'VOX' || ($bothTx['TX_Port1']['PTT_TYPE'] ?? '') !== 'NONE' || ($bothTx['TX_Port1']['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47801') {
+	fail('a missing card did not degrade both directions');
+}
+$audioNote = $tmp . '/audio-degraded-note';
+$audioRows = array(
+	array('direction' => 'RX', 'device' => 'alsa:plughw:0'),
+	array('direction' => 'TX', 'device' => 'alsa:plughw:1'),
+);
+file_put_contents($audioNote, AudioMap::stateBody($audioRows));
+putenv('ORP_AUDIO_DEGRADED=' . $audioNote);
+$audioHtml = AudioMap::degradedBannerHtml();
+if (strpos($audioHtml, 'Audio capture device alsa:plughw:0 not found: receiver audio disabled, squelch held closed. Attach the sound card and rebuild.') === false) {
+	fail('capture banner was ' . $audioHtml);
+}
+if (strpos($audioHtml, 'Audio playback device alsa:plughw:1 not found: transmitter audio disabled. Attach the sound card and rebuild.') === false) {
+	fail('playback banner was ' . $audioHtml);
+}
+$flash = GpioMap::rebuildQuery(array(), $audioRows);
+if ($flash !== 'audio_degraded=1' || strpos($flash, 'publish_failed') !== false || strpos($flash, 'gpio_expander_missing') !== false || strpos($flash, 'gpio_setup_failed') !== false) {
+	fail('audio flash query was ' . $flash);
+}
+$update = file_get_contents($root . '/functions/svxlink_update.php');
+$header = file_get_contents($root . '/includes/header.php');
+if (!is_string($update) || strpos($update, 'GpioMap::rebuildQuery') === false || !is_string($header) || strpos($header, 'audio_degraded') === false) {
+	fail('the rebuild redirect does not set audio_degraded');
+}
+putenv('ORP_PROC_ASOUND=' . $duplex);
 echo "ok: a missing MCP23017 publishes PTT as NONE, keeps the database, and shows the banner\n";
 echo "ok: a present MCP23017 publishes the stored expander line\n";
+echo "ok: a missing capture publishes held-closed UDP and a missing playback publishes PTT NONE\n";

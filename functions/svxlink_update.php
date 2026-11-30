@@ -60,8 +60,18 @@ $classSVXLinkTCL = new SVXLink_TCL($settings);
 $classSVXLinkGPIO = new SVXLink_GPIO($gpio);
 
 $degradedRows = array();
+$degradedNoteRows = array();
 if ($settings['orp_Mode'] !== 'advanced') {
 	$degradedRows = GpioMap::degradedFunctions($ports, $gpio);
+	$degradedNoteRows = $degradedRows;
+	$heldTone = isset($settings['rxTone']) ? $settings['rxTone'] : '';
+	$heldNoted = false;
+	foreach ($ports as $port) {
+		if (!$heldNoted && GpioMap::cosHeldClosed($port, $heldTone)) {
+			$degradedNoteRows[] = array('function' => 'COS', 'pin' => 'held');
+			$heldNoted = true;
+		}
+	}
 	$gpioBlock = GpioMap::pttSqlBlocker($ports);
 	if (is_array($gpioBlock)) {
 		$pin = isset($gpioBlock['pin']) ? $gpioBlock['pin'] : '';
@@ -232,13 +242,25 @@ if (!PathGuard::testFixture()) {
 	$degradedNote = '/var/lib/openrepeater/staged/gpio-degraded';
 	if (is_link($degradedNote)) {
 		$classSVXLink->markPublishFailed();
-	} elseif ($degradedRows !== array()) {
-		$body = GpioMap::degradedStateBody($degradedRows);
+	} elseif ($degradedNoteRows !== array()) {
+		$body = GpioMap::degradedStateBody($degradedNoteRows);
 		if ($body === '' || file_put_contents($degradedNote, $body) === false) {
 			$classSVXLink->markPublishFailed();
 		}
 	} elseif (is_file($degradedNote)) {
 		unlink($degradedNote);
+	}
+	$audioNote = '/var/lib/openrepeater/staged/audio-degraded';
+	$audioRows = $classSVXLink->audioDegradedRows();
+	if (is_link($audioNote)) {
+		$classSVXLink->markPublishFailed();
+	} elseif ($audioRows !== array()) {
+		$audioBody = AudioMap::stateBody($audioRows);
+		if ($audioBody === '' || file_put_contents($audioNote, $audioBody) === false) {
+			$classSVXLink->markPublishFailed();
+		}
+	} elseif (is_file($audioNote)) {
+		unlink($audioNote);
 	}
 }
 
@@ -317,9 +339,10 @@ if (isset($_SESSION["new_repeater_settings"])) {
 	header('location: ../login.php');
 } else {
 	$done = RequestGuard::safeReturnUrl(isset($_POST['return_url']) ? $_POST['return_url'] : '');
-	if ($degradedRows !== array()) {
+	$notice = GpioMap::rebuildQuery($degradedRows, $classSVXLink->audioDegradedRows());
+	if ($notice !== '') {
 		$join = (strpos($done, '?') === false) ? '?' : '&';
-		$done .= $join . 'gpio_degraded=1';
+		$done .= $join . $notice;
 	}
 	header('Location: ' . $done);
 }	
