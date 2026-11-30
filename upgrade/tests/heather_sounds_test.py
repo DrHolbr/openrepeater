@@ -1,8 +1,15 @@
 #!/usr/bin/env python3
 """Fixture checks for the Heather installer. The official archive is not required."""
 
-import importlib.util
 import os
+import sys
+
+sys.dont_write_bytecode = True
+
+if os.geteuid() == 0 and not os.environ.get("ORP_TEST_INVOKER") and os.environ.get("ORP_PUBLISH_INNER") != "1":
+    sys.exit("refused: this test must be run as the pi user, not root. Tests that need root call sudo.")
+
+import importlib.util
 import stat
 import tarfile
 import tempfile

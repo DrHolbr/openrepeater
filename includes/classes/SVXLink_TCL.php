@@ -14,6 +14,23 @@ class SVXLink_TCL {
 		$this->settingsArray = $settingsArray;
 	}
 
+	// Production reads /usr/share. A bench fixture may plant the same
+	// relative path under ORP_ROOT so a publish test never touches the host.
+	private function stockLogic($name) {
+		$path = '/usr/share/svxlink/events.d/' . $name;
+		if (getenv('ORP_BENCH_TEST_HARNESS') === '1') {
+			$root = getenv('ORP_ROOT');
+			if (is_string($root) && $root !== '' && $root[0] === '/' && strpos($root, "\0") === false && strpos($root, '..') === false) {
+				$fixture = rtrim($root, '/') . $path;
+				if (is_file($fixture) && !is_link($fixture)) {
+					$path = $fixture;
+				}
+			}
+		}
+		$orig = @file_get_contents($path);
+		return is_string($orig) ? $orig : false;
+	}
+
 
 
 	###############################################
@@ -21,7 +38,7 @@ class SVXLink_TCL {
 	###############################################
 
 	public function alias_SimplexLogic($new_namespace) {
-		$orig_file = @file_get_contents("/usr/share/svxlink/events.d/SimplexLogic.tcl");
+		$orig_file = $this->stockLogic('SimplexLogic.tcl');
 		if (!is_string($orig_file)) {
 			return false;
 		}
@@ -35,7 +52,7 @@ class SVXLink_TCL {
 	###############################################
 
 	public function alias_RepeaterLogic($new_namespace) {
-		$orig_file = @file_get_contents("/usr/share/svxlink/events.d/RepeaterLogic.tcl");
+		$orig_file = $this->stockLogic('RepeaterLogic.tcl');
 		if (!is_string($orig_file)) {
 			return false;
 		}

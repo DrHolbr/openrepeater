@@ -11,12 +11,15 @@ mode bits are not applied. This does not download the archive and does not
 prove that a clip is spoken by SvxLink 26.05.
 """
 
+import sys
+
+sys.dont_write_bytecode = True
+
 import hashlib
 import os
 import posixpath
 import shutil
 import stat
-import sys
 import tarfile
 from datetime import datetime, timezone
 

@@ -3,4 +3,4 @@
 # digest before writing and materializes in-archive symlinks as regular files.
 set -euo pipefail
 SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-exec python3 "$SCRIPT_DIR/install_heather_sounds.py" "$@"
+exec python3 -B "$SCRIPT_DIR/install_heather_sounds.py" "$@"

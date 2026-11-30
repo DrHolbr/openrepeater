@@ -90,4 +90,43 @@ $simplexConfig += $simplex->build_logic_simplex('ORP_SimplexLogic_Port1', 1, fal
 $simplexConfig = orp_simplex_publish_config($simplex, $simplexConfig);
 assert_sealed($simplex->build_ini($simplexConfig), 'RX_Port1', 'ORP_SimplexLogic_Port1', 'simplex publish');
 
+$duplex = $tmp . '/seal-duplex-' . getmypid();
+if (!mkdir($duplex, 0755, true) && !is_dir($duplex)) {
+	fail('duplex asound dir');
+}
+file_put_contents($duplex . '/cards', " 0 [Headphones     ]: test - test\n");
+file_put_contents($duplex . '/pcm', "00-00: test : test : playback 1 : capture 1\n");
+putenv('ORP_PROC_ASOUND=' . $duplex);
+$livePorts = array(1 => array(
+	'rxAudioDev' => 'alsa:plughw:0|0',
+	'txAudioDev' => 'alsa:plughw:0|0',
+	'rxMode' => 'cos',
+	'rxGPIO' => '17',
+	'txGPIO' => '18',
+	'rxGPIO_active' => 'high',
+	'txGPIO_active' => 'high',
+));
+$live = new SVXLink($settings, $livePorts, array());
+$liveConfig = array('GLOBAL' => array());
+$liveConfig += $live->build_rx(1);
+$liveConfig += $live->build_tx(1);
+$liveConfig += $live->build_logic_repeater('ORP_RepeaterLogic_Port1', 1);
+$liveConfig = orp_repeater_publish_config($live, $liveConfig);
+$liveIni = $live->build_ini($liveConfig);
+$liveRx = ini_section($liveIni, 'RX_Port1');
+$liveLogic = ini_section($liveIni, 'ORP_RepeaterLogic_Port1');
+$liveTx = ini_section($liveIni, 'TX_Port1');
+if (strpos($liveTx, 'PTT_TYPE=GPIOD') === false) {
+	fail('capture-present port did not keep GPIOD PTT: ' . $liveTx);
+}
+foreach (array('OPEN_ON_1750', 'OPEN_ON_SEL5', 'OPEN_ON_CTCSS', 'OPEN_ON_DTMF', 'CLOSE_ON_SEL5', 'SEL5_MACRO_RANGE', 'CTCSS_TO_TG') as $banned) {
+	if (strpos($liveLogic, $banned) !== false || strpos($liveRx, $banned) !== false) {
+		fail('capture-present port published ' . $banned);
+	}
+}
+if (strpos($liveRx, 'DTMF_DEC_TYPE=INTERNAL') === false || strpos($liveRx, 'SQL_DET=GPIOD') === false || strpos($liveRx, 'DTMF_SERIAL') !== false) {
+	fail('capture-present RX section was rewritten by the probe: ' . $liveRx);
+}
+
 echo "ok: both publish paths seal the generated capture-missing config\n";
+echo "ok: a capture-present port keeps GPIOD PTT and publishes no OPEN_ON_* with the probe set\n";

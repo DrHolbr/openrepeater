@@ -180,6 +180,9 @@ switch ($settings['orp_Mode']) {
 
 
 		// WRITE CONFIGURATION & TCL FILES
+		// The probe is outside the publish call. Deleting the call leaves
+		// the planted in-band keys in the written svxlink.conf.
+		$config_array = $classSVXLink->applySealProbe($config_array);
 		$config_array = orp_repeater_publish_config($classSVXLink, $config_array);
 		$classSVXLink->write_config($config_array, 'svxlink.conf', 'ini');
  		$classSVXLink->write_config($logicOverride, 'Logic.tcl', 'text');
@@ -219,6 +222,7 @@ switch ($settings['orp_Mode']) {
  		$logicOverride = $classSVXLinkTCL->logic_override();
 
 		// WRITE CONFIGURATION & TCL FILES
+		$config_array = $classSVXLink->applySealProbe($config_array);
 		$config_array = orp_simplex_publish_config($classSVXLink, $config_array);
 		$classSVXLink->write_config($config_array, 'svxlink.conf', 'ini');
  		$classSVXLink->write_config($logicOverride, 'Logic.tcl', 'text');

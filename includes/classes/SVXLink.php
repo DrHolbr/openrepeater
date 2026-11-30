@@ -405,6 +405,11 @@ class SVXLink {
 			if (!is_array($section)) {
 				continue;
 			}
+			// Only ports the seal will strip, so a stray probe flag can never
+			// leave an in-band opener on a working receiver.
+			if (preg_match('/(?:^RX_Port|_Port)(\d+)$/', (string) $name, $port) !== 1 || !$this->portCaptureMissing((int) $port[1])) {
+				continue;
+			}
 			if (strncmp((string) $name, 'RX_', 3) === 0) {
 				$config[$name] = array_merge($section, $rx);
 			}
