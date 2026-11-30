@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=lib/fixture_tmpdir.sh
 . "$ROOT_DIR/upgrade/tests/lib/fixture_tmpdir.sh"
+orp_refuse_root
 
 expect_refuse() {
 	local value=$1 needle=$2

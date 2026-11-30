@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // Module archives stay inside the upload directory. A PHP build without
 // ZipArchive returns the package refusal instead of a fatal error.
 if ($argc < 2) {

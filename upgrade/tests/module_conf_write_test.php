@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // Names reject CR/LF/[]=. Values reject CR/LF. A clean module still writes.
 $root = $argv[1];
 $tmp = $argv[2];

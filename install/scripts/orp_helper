@@ -1661,7 +1661,9 @@ def plugin_so(name):
     # line with the gid is counted, so a duplicate gid line is not ignored.
     # A '+' or '-' NSS compat line refuses the group-writable ancestor.
     # passwd must be files only. group may be "files" or "files systemd"
-    # (Debian/Trixie), and no other source. initgroups, when present, must
+    # (Debian/Trixie), and no other source. files systemd is refused when a
+    # userdb drop-in or systemd-homed state is present, because nss-systemd
+    # can add a staff member that /etc/group does not list. initgroups, when present, must
     # be files only; ldap, sss, userdb, or compat there is fail-closed.
     # Symlinks, a non-root owner, and world-writable directories are refused
     # at every level.
@@ -1695,12 +1697,35 @@ def plugin_so(name):
                 continue
             sources = [tok for tok in rest.split() if not tok.startswith("[")]
             if key == "group":
+                if sources == ["files", "systemd"] and userdb_adds_members():
+                    return False
                 if sources not in (["files"], ["files", "systemd"]):
                     return False
             elif sources != ["files"]:
                 return False
             seen.add(key)
         return "passwd" in seen and "group" in seen
+    def userdb_adds_members():
+        # nss-systemd reads user, group, and membership records from userdb
+        # drop-ins and from systemd-homed. Either can add a staff member that
+        # /etc/group does not show. ORP_USERDB_ROOT prefixes the paths under
+        # the bench harness so a test can plant them in its fixture.
+        base = ""
+        if os.environ.get("ORP_BENCH_TEST_HARNESS") == "1":
+            base = os.environ.get("ORP_USERDB_ROOT", "")
+        for directory in ("/etc/userdb", "/run/userdb", "/run/host/userdb", "/usr/lib/userdb", "/usr/local/lib/userdb"):
+            try:
+                names = os.listdir(base + directory)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                return True
+            if any(name.endswith((".user", ".group", ".membership")) for name in names):
+                return True
+        for path in ("/run/systemd/userdb/io.systemd.Home", "/var/lib/systemd/home"):
+            if os.path.lexists(base + path):
+                return True
+        return False
     def compat_line(lines):
         if lines is None:
             return True

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // The courtesy page, the installer seed, and the publisher read one library.
 $root = $argv[1];
 require $root . '/includes/classes/AudioFiles.php';

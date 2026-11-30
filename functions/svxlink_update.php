@@ -28,6 +28,24 @@ function orp_gpio_output_ok($output) {
 	return $last === 'up' || $last === 'down';
 }
 
+// Repeater publish path. The seal stays in this function so a capture-missing
+// config cannot keep an injected in-band template.
+function orp_repeater_publish_config($svx, $config) {
+	$config = $svx->applySealProbe($config);
+	return $svx->sealPublishedConfig($config);
+}
+
+// Simplex publish path. Separate from the repeater function so each seal
+// can be removed on its own.
+function orp_simplex_publish_config($svx, $config) {
+	$config = $svx->applySealProbe($config);
+	return $svx->sealPublishedConfig($config);
+}
+
+if (defined('ORP_PUBLISH_LIB_ONLY')) {
+	return;
+}
+
 /* ---------------------------------------------------------- */
 /* SESSION, VERB, AND CSRF BEFORE ANY DATABASE OR HELPER USE */
 require_once(__DIR__ . '/../includes/classes/RequestGuard.php');
@@ -162,7 +180,7 @@ switch ($settings['orp_Mode']) {
 
 
 		// WRITE CONFIGURATION & TCL FILES
-		$config_array = $classSVXLink->sealPublishedConfig($config_array);
+		$config_array = orp_repeater_publish_config($classSVXLink, $config_array);
 		$classSVXLink->write_config($config_array, 'svxlink.conf', 'ini');
  		$classSVXLink->write_config($logicOverride, 'Logic.tcl', 'text');
 		$classSVXLink->write_config($gpioConfigFile, 'gpio.conf', 'text');
@@ -201,7 +219,7 @@ switch ($settings['orp_Mode']) {
  		$logicOverride = $classSVXLinkTCL->logic_override();
 
 		// WRITE CONFIGURATION & TCL FILES
-		$config_array = $classSVXLink->sealPublishedConfig($config_array);
+		$config_array = orp_simplex_publish_config($classSVXLink, $config_array);
 		$classSVXLink->write_config($config_array, 'svxlink.conf', 'ini');
  		$classSVXLink->write_config($logicOverride, 'Logic.tcl', 'text');
 		$classSVXLink->write_config($gpioConfigFile, 'gpio.conf', 'text');

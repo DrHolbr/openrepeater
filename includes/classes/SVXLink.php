@@ -375,6 +375,46 @@ class SVXLink {
 		);
 	}
 
+	// Test harness only. A real publish never sets ORP_SEAL_PROBE, so this
+	// leaves the config alone. The probe plants the in-band keys the seal
+	// must remove, which makes a deleted seal visible in the written file.
+	public function applySealProbe($config) {
+		if (getenv('ORP_BENCH_TEST_HARNESS') !== '1' || getenv('ORP_SEAL_PROBE') !== '1' || !is_array($config)) {
+			return $config;
+		}
+		$rx = array(
+			'DTMF_DEC_TYPE' => 'INTERNAL',
+			'DTMF_SERIAL' => '/dev/ttyS0',
+			'SEL5_DEC_TYPE' => 'INTERNAL',
+			'1750_MUTING' => '1',
+			'IB_AFSK_ENABLE' => '1',
+			'OB_AFSK_ENABLE' => '1',
+			'SQL_DET' => 'CTCSS',
+			'CTCSS_FQ' => '100.0',
+		);
+		$logic = array(
+			'OPEN_ON_1750' => '500',
+			'OPEN_ON_SEL5' => '12345',
+			'OPEN_ON_CTCSS' => '100',
+			'OPEN_ON_DTMF' => '*',
+			'CLOSE_ON_SEL5' => '12345',
+			'SEL5_MACRO_RANGE' => '00000',
+			'CTCSS_TO_TG' => '1',
+		);
+		foreach ($config as $name => $section) {
+			if (!is_array($section)) {
+				continue;
+			}
+			if (strncmp((string) $name, 'RX_', 3) === 0) {
+				$config[$name] = array_merge($section, $rx);
+			}
+			if (preg_match('/^ORP_(Repeater|Simplex)Logic_Port/', (string) $name) === 1) {
+				$config[$name] = array_merge($section, $logic);
+			}
+		}
+		return $config;
+	}
+
 	public function sealPublishedConfig($config) {
 		if (!is_array($config)) {
 			return $config;

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // CTCSS_LEVEL is dBFS. Nothing here is published hotter than -20, or hotter
 // than the level the stored value implies.
 $root = dirname(__DIR__, 2);

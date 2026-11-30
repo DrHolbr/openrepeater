@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // 2.1.3 backups still restore. version_info is not one of the backup tables.
 $root = $argv[1];
 $work = $argv[2];

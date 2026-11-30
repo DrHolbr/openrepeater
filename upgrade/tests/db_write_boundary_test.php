@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // The new prepared writers must report a failed execute or commit and leave the
 // previous rows in place. This uses a copy of the stock database, not the Pi.
 if ($argc < 2) {

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // Lists stock and uploaded courtesy clips and refuses delete or rename of a stock name.
 $audioClass = $argv[1];
 $stockList = $argv[2];

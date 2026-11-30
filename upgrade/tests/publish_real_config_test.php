@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // www-data writes the rebuild into the staged directory. It does not open
 // /etc/svxlink. Root installs that tree with orp_helper config publish.
 $root = $argv[1];

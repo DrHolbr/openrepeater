@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 $root = dirname(__DIR__, 2);
 require $root . '/includes/classes/RequestGuard.php';
 

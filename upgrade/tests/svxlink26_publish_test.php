@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // 26.05 publish keys: event handler prefix, GPIOD-free module list, dBFS CTCSS, DTMF power.
 $root = dirname(__DIR__, 2);
 require $root . '/includes/classes/PathGuard.php';

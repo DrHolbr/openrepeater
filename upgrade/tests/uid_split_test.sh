@@ -9,6 +9,7 @@ fi
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=lib/fixture_tmpdir.sh
 . "$ROOT_DIR/upgrade/tests/lib/fixture_tmpdir.sh"
+orp_refuse_root
 orp_use_fixture_tmpdir
 orp_require_fixture_space
 INSTALL="$ROOT_DIR/upgrade/install-orp-ui.sh"

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // Session shapes that are not one existing account row. This does not forge
 // a cookie. It calls RequestGuard::authenticated() with fields set in this
 // process and a throwaway database.

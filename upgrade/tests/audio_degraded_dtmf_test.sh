@@ -3,6 +3,9 @@
 set -euo pipefail
 
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+# shellcheck source=lib/fixture_tmpdir.sh
+. "$ROOT_DIR/upgrade/tests/lib/fixture_tmpdir.sh"
+orp_refuse_root
 svxlink=""
 if command -v svxlink >/dev/null 2>&1; then
 	svxlink=$(command -v svxlink)

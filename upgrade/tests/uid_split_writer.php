@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 /**
  * Run as www-data. Arguments: action, path, optional second path.
  * Exit 0 only when the action's expected result happens.

@@ -5,6 +5,7 @@ set -euo pipefail
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 # shellcheck source=lib/fixture_tmpdir.sh
 . "$ROOT_DIR/upgrade/tests/lib/fixture_tmpdir.sh"
+orp_refuse_root
 orp_use_fixture_tmpdir
 tmp=$(orp_mktemp_dir)
 cleanup() {
@@ -107,6 +108,8 @@ export ORP_ROOT=$fs
 export ORP_GROUP_FILE=$tmp/group
 export ORP_PASSWD_FILE=$tmp/passwd
 export ORP_NSSWITCH_FILE=$tmp/nsswitch
+mkdir -p "$tmp/userdb-root"
+export ORP_USERDB_ROOT=$tmp/userdb-root
 plugin_case() {
 	local expect=$1
 	shift
@@ -117,6 +120,7 @@ plugin_case() {
 		export ORP_GROUP_FILE=$tmp/group
 		export ORP_PASSWD_FILE=$tmp/passwd
 		export ORP_NSSWITCH_FILE=$tmp/nsswitch
+		export ORP_USERDB_ROOT=$tmp/userdb-root
 		unset ORP_SVXLINK_MODULE_DIR
 		"$@"
 		check "$tmp/tcl-local.conf" ModuleAlertMode.conf "$expect"
@@ -151,6 +155,15 @@ printf '%s\n' 'passwd: files' 'group: files systemd' 'initgroups: files' > "$tmp
 printf '%s\n' 'root:x:0:' 'staff:x:50:' > "$tmp/group"
 plugin_case pass
 echo "ok: plugin_so accepts group files systemd with files-only initgroups"
+mkdir -p "$tmp/userdb-root/etc/userdb"
+printf 'staff\n' > "$tmp/userdb-root/etc/userdb/staff.membership"
+plugin_case fail
+rm -f "$tmp/userdb-root/etc/userdb/staff.membership"
+echo "ok: plugin_so refuses group files systemd when a userdb drop-in exists"
+mkdir -p "$tmp/userdb-root/var/lib/systemd/home"
+plugin_case fail
+rm -rf "$tmp/userdb-root/var"
+echo "ok: plugin_so refuses group files systemd when systemd-homed state exists"
 printf '%s\n' 'passwd: files' 'group: files' 'initgroups: files ldap' > "$tmp/nsswitch"
 plugin_case fail
 echo "ok: plugin_so refuses initgroups with a non-files source"

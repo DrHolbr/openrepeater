@@ -268,6 +268,20 @@ orp_host_php_sessions_snapshot() {
 	fi
 }
 
+# The suite runs as the pi user. Root makes the courtesy, gpio_up, and
+# anchor owner checks meaningless. A re-exec the suite itself started
+# (ORP_TEST_INVOKER, or the publish mount helper) may be uid 0.
+orp_refuse_root() {
+	if [ "$(id -u)" -ne 0 ]; then
+		return 0
+	fi
+	if [ -n "${ORP_TEST_INVOKER:-}" ] || [ "${ORP_PUBLISH_INNER:-}" = 1 ]; then
+		return 0
+	fi
+	echo "refused: this test must be run as the pi user, not root. Tests that need root call sudo." >&2
+	exit 1
+}
+
 orp_reexec_root_if_needed() {
 	local root
 	if [ "$(id -u)" -eq 0 ]; then

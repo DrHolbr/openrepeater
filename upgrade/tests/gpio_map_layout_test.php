@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // The GPIO map table stays inside its panel. A wide row scrolls there, and a
 // long class token can break instead of pushing the last columns past the box.
 $root = dirname(__DIR__, 2);

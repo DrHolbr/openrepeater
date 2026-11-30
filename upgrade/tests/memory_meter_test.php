@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // Used excludes a large buff/cache. Buffered and Cached stay the raw lines.
 $root = dirname(__DIR__, 2);
 require $root . '/includes/classes/System.php';

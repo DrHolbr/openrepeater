@@ -6,15 +6,11 @@
 # makes the courtesy, gpio_up, and anchor checks look at the wrong owner.
 set -euo pipefail
 
-if [ "$(id -u)" -eq 0 ]; then
-	echo "refused: upgrade/tests/run.sh must be run as the pi user, not root. Tests that need root call sudo." >&2
-	exit 1
-fi
-
 ROOT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$ROOT_DIR"
 # shellcheck source=lib/fixture_tmpdir.sh
 . "$ROOT_DIR/upgrade/tests/lib/fixture_tmpdir.sh"
+orp_refuse_root
 if [ -z "${ORP_TEST_TMPDIR:-}" ]; then
 	echo "refused: ORP_TEST_TMPDIR must be set to a dedicated directory" >&2
 	exit 1
@@ -195,6 +191,7 @@ echo "ok: php -l"
 php "$ROOT_DIR/upgrade/tests/gpio_map_layout_test.php"
 bash "$ROOT_DIR/upgrade/tests/gpio_sysfs_script_test.sh"
 php "$ROOT_DIR/upgrade/tests/gpio_degraded_test.php"
+php "$ROOT_DIR/upgrade/tests/seal_publish_path_test.php"
 bash "$ROOT_DIR/upgrade/tests/audio_degraded_dtmf_test.sh"
 bash "$ROOT_DIR/upgrade/tests/gpio_layout_test.sh"
 php "$ROOT_DIR/upgrade/tests/courtesy_library_path_test.php" "$ROOT_DIR"

@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 if ($argc < 4) {
 	fwrite(STDERR, "usage: preset_roundtrip_check.php root db id\n");
 	exit(1);

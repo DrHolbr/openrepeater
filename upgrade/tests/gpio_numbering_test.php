@@ -1,4 +1,5 @@
 <?php
+require_once __DIR__ . '/lib/refuse_root.php';
 // BCM n is a GPIOD line n and, when the SoC chip publishes its base, sysfs base+n.
 // 496-511 stays an MCP23017 offset. The firmware expander is not that chip.
 $root = dirname(__DIR__, 2);
