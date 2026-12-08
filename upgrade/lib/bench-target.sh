@@ -785,6 +785,115 @@ bench_apt() {
 	fi
 }
 
+# libttspico-utils (pico2wave) is in Debian non-free. non-free-firmware is
+# not that component. A disabled stanza and a comment do not count. Symlinked
+# source files are not read.
+bench_sources_have_nonfree() {
+	python3 - "$1" <<'PY'
+import sys
+path = sys.argv[1]
+try:
+    text = open(path, "r", encoding="utf-8", errors="replace").read()
+except OSError:
+    sys.exit(1)
+
+def oneline(body):
+    for raw in body.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line.startswith("deb"):
+            continue
+        parts = line.split()
+        if not parts or parts[0] != "deb":
+            continue
+        parts = parts[1:]
+        if parts and parts[0].startswith("["):
+            while parts:
+                token = parts.pop(0)
+                if "]" in token:
+                    break
+        if len(parts) < 3:
+            continue
+        if "non-free" in parts[2:]:
+            return True
+    return False
+
+def deb822(body):
+    stanzas = []
+    current = []
+    for raw in body.splitlines():
+        stripped = raw.strip()
+        if stripped == "":
+            if current:
+                stanzas.append(current)
+                current = []
+            continue
+        if stripped.startswith("#"):
+            continue
+        current.append(raw)
+    if current:
+        stanzas.append(current)
+    for stanza in stanzas:
+        fields = {}
+        key = None
+        for line in stanza:
+            if line[:1] in (" ", "\t"):
+                if key:
+                    fields[key] += " " + line.strip()
+                continue
+            if ":" not in line:
+                continue
+            key, value = line.split(":", 1)
+            key = key.strip().lower()
+            fields[key] = value.strip()
+        if "deb" not in fields.get("types", "").split():
+            continue
+        if fields.get("enabled", "yes").strip().lower() in ("no", "false", "0"):
+            continue
+        if "non-free" in fields.get("components", "").split():
+            return True
+    return False
+
+deb822_file = path.endswith(".sources") or "\nTypes:" in ("\n" + text) or text.startswith("Types:")
+sys.exit(0 if (deb822(text) if deb822_file else oneline(text)) else 1)
+PY
+}
+
+bench_debian_nonfree_enabled() {
+	local dir file
+	dir=$(p /etc/apt)
+	if [ ! -d "$dir" ] || [ -L "$dir" ]; then
+		return 1
+	fi
+	if [ -f "$dir/sources.list" ] && [ ! -L "$dir/sources.list" ]; then
+		bench_sources_have_nonfree "$dir/sources.list" && return 0
+	fi
+	if [ -d "$dir/sources.list.d" ] && [ ! -L "$dir/sources.list.d" ]; then
+		while IFS= read -r file; do
+			[ -n "$file" ] || continue
+			[ -f "$file" ] && [ ! -L "$file" ] || continue
+			case "$file" in
+				*.list|*.sources) ;;
+				*) continue ;;
+			esac
+			bench_sources_have_nonfree "$file" && return 0
+		done < <(find -P "$dir/sources.list.d" -maxdepth 1 -type f -print)
+	fi
+	return 1
+}
+
+# nginx, gpiod, sudo, and sqlite3 stay at the installed version. The speech
+# tools are the same class of package. pico2wave is skipped, with a warning,
+# when non-free is not an enabled Debian component.
+bench_install_voice_packages() {
+	bench_apt install -y --no-install-recommends --no-upgrade \
+		nginx gpiod sudo sqlite3 flite sox espeak-ng
+	if bench_debian_nonfree_enabled; then
+		bench_apt install -y --no-install-recommends --no-upgrade libttspico-utils
+	else
+		echo "warning: libttspico-utils was not installed because Debian non-free is not enabled. pico2wave will be unavailable." >&2
+	fi
+}
+
 bench_apt_cache() {
 	if [ -n "${ORP_APT_CACHE:-}" ]; then
 		"${ORP_APT_CACHE}" "$@"

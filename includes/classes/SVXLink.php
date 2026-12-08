@@ -133,28 +133,33 @@ class SVXLink {
 		foreach($this->modulesArray as $cur_mod) { 
 			if ($cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true') {
 				$module_config_array = array();
-				
-				// Add Module name to array to output list in logic section
-				$this->modulesListArray[] = 'Module'.$cur_mod['svxlinkName'];
-						
-				// Build Module Configuration
-				$mod_build_file = $this->web_path . 'modules/' . $cur_mod['svxlinkName'] . '/build_config.php';
-				if (file_exists($mod_build_file)) {
-					// Module has a build file...use it.
+				$name = isset($cur_mod['svxlinkName']) ? (string) $cur_mod['svxlinkName'] : '';
+				$core = in_array($name, array('Help', 'Parrot', 'EchoLink'), true);
+				$token = preg_match('/^[A-Za-z][A-Za-z0-9_]{0,31}$/', $name) === 1;
+				$mod_build_file = ($token) ? $this->fixturePath('/var/www/openrepeater/modules/' . $name . '/build_config.php') : '';
+				if (!$core) {
+					// A stub with no PLUGIN_NAME makes SvxLink load Module<Name>.so.
+					// An uploaded module whose files were dropped on upgrade must
+					// fail the publish instead of restarting svxlink.
+					if (!$token || !is_file($mod_build_file) || is_link($mod_build_file)) {
+						$shown = $token ? $name : 'the selected module';
+						$this->moduleConflict = 'module files for ' . $shown . ' are missing; re-upload the module';
+						$this->publishFailed = true;
+						return;
+					}
 					include($mod_build_file);
-		
+				} elseif ($token && file_exists($mod_build_file)) {
+					include($mod_build_file);
 				} else {
-					// Module doesn't have a build file so create minimal configuration
-					$module_config_array['Module'.$cur_mod['svxlinkName']] = [
-						'NAME' => $cur_mod['svxlinkName'],
+					$module_config_array['Module'.$name] = [
+						'NAME' => $name,
 						'ID' => $cur_mod['svxlinkID'],
-						'TIMEOUT' => '60',				
+						'TIMEOUT' => '60',
 					];
 				}
-								
-				// Write out Module Config File for SVXLink
-				$this->write_config($module_config_array, 'Module'.$cur_mod['svxlinkName'].'.conf', 'ini');
-		
+
+				$this->modulesListArray[] = 'Module'.$name;
+				$this->write_config($module_config_array, 'Module'.$name.'.conf', 'ini');
 			} 
 		}
 	}

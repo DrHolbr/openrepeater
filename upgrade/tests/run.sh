@@ -221,12 +221,14 @@ bash "$ROOT_DIR/upgrade/tests/heather_sounds_test.sh"
 bash "$ROOT_DIR/upgrade/tests/log_stream_test.sh"
 bash "$ROOT_DIR/upgrade/tests/preset_roundtrip_test.sh"
 bash "$ROOT_DIR/upgrade/tests/module_zip_test.sh"
+bash "$ROOT_DIR/upgrade/tests/module_carryover_test.sh"
 bash "$ROOT_DIR/upgrade/tests/control_roundtrip_test.sh"
 bash "$ROOT_DIR/upgrade/tests/tts_preview_wav_test.sh"
 php "$ROOT_DIR/upgrade/tests/db_write_boundary_test.php" "$ROOT_DIR"
 php "$ROOT_DIR/upgrade/tests/return_url_test.php"
 bash "$ROOT_DIR/upgrade/tests/uid_split_test.sh"
 bash "$ROOT_DIR/upgrade/tests/php_package_policy_test.sh"
+bash "$ROOT_DIR/upgrade/tests/tts_packages_test.sh"
 if [ -s "$ORP_LIVE_ETC_LOG" ]; then
 	echo "FAIL: a test read the live /etc/openrepeater or /etc/hostname path" >&2
 	cat "$ORP_LIVE_ETC_LOG" >&2

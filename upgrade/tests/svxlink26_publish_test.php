@@ -57,6 +57,11 @@ if (!mkdir($asound, 0755, true) && !is_dir($asound)) {
 file_put_contents($asound . '/cards', " 0 [Headphones     ]: test - test\n                      test\n");
 file_put_contents($asound . '/pcm', "00-00: test : test : playback 1 : capture 1\n");
 putenv('ORP_PROC_ASOUND=' . $asound);
+$alertBuild = $fixture . '/var/www/openrepeater/modules/AlertMode';
+if (!mkdir($alertBuild, 0755, true) && !is_dir($alertBuild)) {
+	fail('AlertMode dir');
+}
+file_put_contents($alertBuild . '/build_config.php', "<?php\n\$module_config_array['Module'.\$cur_mod['svxlinkName']] = array(\n\t'NAME' => \$cur_mod['svxlinkName'],\n\t'ID' => \$cur_mod['svxlinkID'],\n\t'TIMEOUT' => '60',\n);\n");
 $svx = new SVXLink($settings, $ports, $modules);
 $logic = $svx->build_logic_repeater('ORP_RepeaterLogic_Port1', 1);
 $section = $logic['ORP_RepeaterLogic_Port1'];

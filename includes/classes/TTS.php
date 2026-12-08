@@ -193,7 +193,7 @@ class TTS {
 		$parts = [];
 		$parts[] = 'Engine: '.$s['tts_engine'];
 		$parts[] = 'flite: '.(self::find_flite() ? 'available' : 'NOT found');
-		$parts[] = 'pic02wave: '.(self::find_pic02wave() ? 'available' : 'NOT found');
+		$parts[] = 'pico2wave: '.(self::find_pic02wave() ? 'available' : 'NOT found');
 		$parts[] = 'espeak: '.(self::find_espeak() ? 'available' : 'NOT found');
 		$parts[] = 'sox: '.(self::find_sox() ? 'available' : 'NOT found');
 		return implode(' · ', $parts);

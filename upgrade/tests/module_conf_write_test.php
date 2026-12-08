@@ -20,6 +20,16 @@ putenv('ORP_BENCH_TEST_HARNESS=1');
 putenv('ORP_ROOT=' . $fixture);
 $_SERVER['DOCUMENT_ROOT'] = $root;
 
+function plant_build($fixture, $name) {
+	$dir = $fixture . '/var/www/openrepeater/modules/' . $name;
+	if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
+		fail('module dir ' . $name);
+	}
+	file_put_contents($dir . '/build_config.php', "<?php\n\$module_config_array['Module'.\$cur_mod['svxlinkName']] = array(\n\t'NAME' => \$cur_mod['svxlinkName'],\n\t'ID' => \$cur_mod['svxlinkID'],\n\t'TIMEOUT' => '60',\n);\n");
+}
+plant_build($fixture, 'AlertMode');
+plant_build($fixture, 'Probe');
+
 $clean = new SVXLink(array(), array(), array(
 	array('moduleEnabled' => '1', 'svxlinkName' => 'AlertMode', 'svxlinkID' => '3', 'moduleKey' => '3'),
 ));
@@ -28,9 +38,42 @@ if ($clean->write_module_configs() === null && $clean->publishFailed()) {
 }
 $path = $fixture . '/etc/svxlink/svxlink.d/ModuleAlertMode.conf';
 $text = file_get_contents($path);
-if ($text === false || substr_count($text, '[ModuleAlertMode]') !== 1 || strpos($text, "EVENT_HANDLER=") !== false) {
+if ($text === false || substr_count($text, '[ModuleAlertMode]') !== 1 || strpos($text, "EVENT_HANDLER=") !== false || strpos($text, 'PLUGIN_NAME') !== false) {
 	fail('clean module file was not one section');
 }
+$missing = new SVXLink(array(), array(), array(
+	array('moduleEnabled' => '1', 'svxlinkName' => 'GoneMod', 'svxlinkID' => '8', 'moduleKey' => '8'),
+));
+$missing->write_module_configs();
+if (!$missing->publishFailed() || $missing->moduleConflict() !== 'module files for GoneMod are missing; re-upload the module') {
+	fail('a non-core module without build_config.php was published: ' . $missing->moduleConflict());
+}
+if (is_file($fixture . '/etc/svxlink/svxlink.d/ModuleGoneMod.conf')) {
+	fail('a stub was written for a missing non-core module');
+}
+$linkedDir = $fixture . '/var/www/openrepeater/modules/LinkMod';
+if (!mkdir($linkedDir, 0755, true) && !is_dir($linkedDir)) {
+	fail('link module dir');
+}
+if (!symlink($fixture . '/var/www/openrepeater/modules/AlertMode/build_config.php', $linkedDir . '/build_config.php')) {
+	fail('build symlink');
+}
+$linked = new SVXLink(array(), array(), array(
+	array('moduleEnabled' => '1', 'svxlinkName' => 'LinkMod', 'svxlinkID' => '11', 'moduleKey' => '11'),
+));
+$linked->write_module_configs();
+if (!$linked->publishFailed() || is_file($fixture . '/etc/svxlink/svxlink.d/ModuleLinkMod.conf')) {
+	fail('a symlinked build_config.php was published');
+}
+$core = new SVXLink(array(), array(), array(
+	array('moduleEnabled' => '1', 'svxlinkName' => 'EchoLink', 'svxlinkID' => '2', 'moduleKey' => '2'),
+));
+$core->write_module_configs();
+$coreText = file_get_contents($fixture . '/etc/svxlink/svxlink.d/ModuleEchoLink.conf');
+if ($core->publishFailed() || $coreText === false || strpos($coreText, 'NAME=EchoLink') === false || strpos($coreText, 'TIMEOUT=60') === false) {
+	fail('a core module without a build file did not keep the stub');
+}
+echo "ok: a missing non-core module fails publish and a core module still gets a stub\n";
 
 $badName = new SVXLink(array(), array(), array(
 	array('moduleEnabled' => '1', 'svxlinkName' => "AlertMode]\n[Global", 'svxlinkID' => '4', 'moduleKey' => '4'),
@@ -122,6 +165,18 @@ if (!is_file($fixture . '/etc/svxlink/svxlink.d/ModuleProbe.conf')) {
 	fail('the enabled module was not written');
 }
 echo "ok: a stale disabled module config is removed and not published\n";
+if (!defined('ORP_PUBLISH_LIB_ONLY')) {
+	define('ORP_PUBLISH_LIB_ONLY', true);
+}
+ob_start();
+require $root . '/functions/svxlink_update.php';
+ob_end_clean();
+if (orp_failure_notice('', '', $missing->moduleConflict()) !== 'module_missing=GoneMod') {
+	fail('missing-module publish did not name the module');
+}
+if (orp_failure_notice('', '7', '') !== 'module_id=7' || orp_failure_notice('', '', '') !== 'publish_failed=1') {
+	fail('existing publish notices changed');
+}
 if (isset($evil)) {
 	// The bad filename is not a destination the writer accepts.
 }

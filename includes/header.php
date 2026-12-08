@@ -104,6 +104,8 @@ $settings = $Database->get_settings();
 	<div class="alert alert-error">Identification clip <?php echo htmlspecialchars($_GET['ident_clip'], ENT_QUOTES, 'UTF-8'); ?> is missing from the identification library. The configuration was not written. svxlink was not restarted.</div>
 <?php } elseif (isset($_GET['module_id']) && preg_match('/^[0-9]{1,4}$/', $_GET['module_id'])) { ?>
 	<div class="alert alert-error">Module ID <?php echo htmlspecialchars($_GET['module_id'], ENT_QUOTES, 'UTF-8'); ?> is used by more than one module. The configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['module_missing']) && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,31}$/', $_GET['module_missing'])) { ?>
+	<div class="alert alert-error">module files for <?php echo htmlspecialchars($_GET['module_missing'], ENT_QUOTES, 'UTF-8'); ?> are missing; re-upload the module. The configuration was not written. svxlink was not restarted.</div>
 <?php } elseif (isset($_GET['publish_failed'])) { ?>
 	<div class="alert alert-error">The repeater configuration was not written. svxlink was not restarted.</div>
 <?php } elseif (isset($_GET['gpio_expander_missing'])) {

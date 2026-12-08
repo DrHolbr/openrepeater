@@ -42,6 +42,25 @@ function orp_simplex_publish_config($svx, $config) {
 	return $svx->sealPublishedConfig($config);
 }
 
+function orp_failure_notice($identClip, $moduleIdConflict, $moduleConflict) {
+	if (is_string($identClip) && $identClip !== '') {
+		return 'ident_clip=' . rawurlencode($identClip);
+	}
+	if (is_string($moduleIdConflict) && $moduleIdConflict !== '') {
+		return 'module_id=' . rawurlencode($moduleIdConflict);
+	}
+	if (!is_string($moduleConflict)) {
+		$moduleConflict = '';
+	}
+	if (preg_match('/module ID ([0-9]+)/', $moduleConflict, $idMatch)) {
+		return 'module_id=' . rawurlencode($idMatch[1]);
+	}
+	if (preg_match('/^module files for ([A-Za-z][A-Za-z0-9_]{0,31}) are missing/', $moduleConflict, $missing)) {
+		return 'module_missing=' . rawurlencode($missing[1]);
+	}
+	return 'publish_failed=1';
+}
+
 if (defined('ORP_PUBLISH_LIB_ONLY')) {
 	return;
 }
@@ -311,16 +330,7 @@ if (!$publishFailed) {
 }
 
 if ($publishFailed) {
-	$notice = 'publish_failed=1';
-	if (!empty($identClip)) {
-		$notice = 'ident_clip=' . rawurlencode($identClip);
-	} elseif (!empty($moduleIdConflict)) {
-		$notice = 'module_id=' . rawurlencode($moduleIdConflict);
-	} elseif ($classSVXLink->moduleConflict() !== '') {
-		if (preg_match('/module ID ([0-9]+)/', $classSVXLink->moduleConflict(), $idMatch)) {
-			$notice = 'module_id=' . rawurlencode($idMatch[1]);
-		}
-	}
+	$notice = orp_failure_notice($identClip, $moduleIdConflict, $classSVXLink->moduleConflict());
 	if (isset($_SESSION["new_repeater_settings"])) {
 		session_destroy();
 		$url = '../login.php';

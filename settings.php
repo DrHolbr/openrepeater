@@ -210,7 +210,7 @@ $tts_status = TTS::status_summary();
 								<div class="controls">
 								  <select id="tts_engine" name="tts_engine">
 									<option value="flite"  <?php echo ($tts['tts_engine']==='flite')  ? 'selected' : ''; ?>>Flite (recommended)</option>
-									<option value="pic02wave" <?php echo ($tts['tts_engine']==='pic02wave') ? 'selected' : ''; ?>>Pic02wave</option>
+									<option value="pic02wave" <?php echo ($tts['tts_engine']==='pic02wave') ? 'selected' : ''; ?>>pico2wave</option>
 									<option value="espeak" <?php echo ($tts['tts_engine']==='espeak') ? 'selected' : ''; ?>>eSpeak (fallback)</option>
 								  </select>
 								  <span class="help-inline">Flite is lightweight and produces natural speech. eSpeak is used automatically as a fallback if the primary engine isn't available.</span>
@@ -231,10 +231,10 @@ $tts_status = TTS::status_summary();
 							  </div>
 
 							  <div class="control-group">
-								<label class="control-label" for="tts_pic02wave_voice">Pic02wave Voice</label>
+								<label class="control-label" for="tts_pic02wave_voice">pico2wave Voice</label>
 								<div class="controls">
 								  <input id="tts_pic02wave_voice" name="tts_pic02wave_voice" type="text" class="input-xlarge" value="<?php echo htmlspecialchars($tts['tts_pic02wave_voice']); ?>">
-								  <span class="help-inline">Voice parameter for pic02wave synthesis (if installed).</span>
+								  <span class="help-inline">Voice parameter for pico2wave synthesis (if installed).</span>
 								</div>
 							  </div>
 

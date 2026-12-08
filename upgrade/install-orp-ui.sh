@@ -162,7 +162,156 @@ restore_courtesy_preseed() {
 	done < <(find -P "$snap" -maxdepth 1 -type f -name '*.wav' | sort)
 	echo "courtesy tone directory restored from the pre-seed backup"
 }
+
+# Help, Parrot, and EchoLink ship in the payload. Anything else was uploaded.
+orp_core_module() {
+	case "$1" in
+		Help|Parrot|EchoLink) return 0 ;;
+	esac
+	return 1
+}
+
+orp_module_name_ok() {
+	case "$1" in
+		''|*[!A-Za-z0-9_]*) return 1 ;;
+		[A-Za-z]*) [ "${#1}" -le 32 ] ;;
+		*) return 1 ;;
+	esac
+}
+
+# The helper copies Module<Name>.tcl as a regular file and writes
+# module-install/<Name>.list. This installer does not delete those regular
+# files. It does delete a share symlink whose target is inside the web
+# modules tree. Snapshot the regular files first, and copy a missing Tcl
+# file back from the carried module after that symlink is gone.
+module_share_prefix() {
+	if [ -f "$(p /usr/local/share/svxlink/events.tcl)" ] && [ ! -L "$(p /usr/local/share/svxlink/events.tcl)" ]; then
+		printf '%s' /usr/local/share/svxlink
+		return 0
+	fi
+	if [ -f "$(p /usr/share/svxlink/events.tcl)" ] && [ ! -L "$(p /usr/share/svxlink/events.tcl)" ]; then
+		printf '%s' /usr/share/svxlink
+		return 0
+	fi
+	printf '%s' /usr/local/share/svxlink
+}
+
+preserve_helper_module_files() {
+	local modules name hold src rel
+	modules=$(p /var/www/openrepeater/modules)
+	if [ ! -d "$modules" ] || [ -L "$modules" ]; then
+		return 0
+	fi
+	hold=$(p "/var/lib/openrepeater/module-preserve.${STAMP}")
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		orp_module_name_ok "$name" || continue
+		orp_core_module "$name" && continue
+		src=$(p "/var/www/openrepeater/modules/${name}")
+		if [ -L "$src" ] || [ ! -d "$src" ]; then
+			continue
+		fi
+		for rel in \
+			"$(module_share_prefix)/modules.d/Module${name}.tcl" \
+			"$(module_share_prefix)/events.d/Module${name}.tcl" \
+			"/var/lib/openrepeater/module-install/${name}.list"
+		do
+			src=$(p "$rel")
+			if [ -f "$src" ] && [ ! -L "$src" ]; then
+				bench_anchor_dir "$(dirname "$hold$rel")"
+				cp "$src" "$hold$rel"
+			fi
+		done
+	done < <(find -P "$modules" -mindepth 1 -maxdepth 1 -printf '%f\n')
+}
+
+copy_tree_nofollow() {
+	local src=$1 dest=$2 rel
+	if [ -L "$src" ] || [ ! -d "$src" ]; then
+		return 1
+	fi
+	if find -P "$src" -xdev -type l -print -quit | grep -q .; then
+		return 1
+	fi
+	while IFS= read -r rel; do
+		[ -n "$rel" ] || continue
+		case "$rel" in
+			.*|*/.*|*..*|*' '*|*$'\n'*|*$'\t'*|*//*) return 1 ;;
+		esac
+	done < <(cd "$src" && find -P . -mindepth 1 -print | sed 's|^\./||')
+	mkdir "$dest"
+	tar -C "$src" -cf - . | tar -C "$dest" --no-same-permissions --no-same-owner -xf -
+	bench_publish_tree_modes "$dest"
+}
+
+install_carried_module_file() {
+	local src=$1 dest=$2
+	if [ -e "$dest" ] || [ -L "$dest" ]; then
+		return 0
+	fi
+	if [ ! -f "$src" ] || [ -L "$src" ]; then
+		return 0
+	fi
+	bench_anchor_dir "$(dirname "$dest")"
+	cp "$src" "$dest"
+	bench_chmod 644 "$dest"
+	if [ "$(id -u)" -eq 0 ]; then
+		bench_chown root:root "$dest"
+	fi
+}
+
+carry_uploaded_modules() {
+	local prev name src dest hold rel saved
+	prev="${web}.previous.${STAMP}/modules"
+	if [ ! -d "$prev" ] || [ -L "$prev" ]; then
+		return 0
+	fi
+	while IFS= read -r name; do
+		[ -n "$name" ] || continue
+		src="$prev/$name"
+		if [ -L "$src" ]; then
+			echo "refused: modules/${name} is a symbolic link" >&2
+			exit 6
+		fi
+		if [ ! -d "$src" ]; then
+			continue
+		fi
+		if ! orp_module_name_ok "$name"; then
+			echo "refused: modules/${name} is not a single module name" >&2
+			exit 6
+		fi
+		if orp_core_module "$name"; then
+			continue
+		fi
+		dest="$web/modules/$name"
+		if [ -e "$dest" ] || [ -L "$dest" ]; then
+			continue
+		fi
+		if ! copy_tree_nofollow "$src" "$dest"; then
+			if [ -d "$dest" ] && [ ! -L "$dest" ]; then
+				rm -rf -- "$dest"
+			fi
+			echo "refused: modules/${name} contains a symbolic link or an unsafe path" >&2
+			exit 6
+		fi
+		if [ "${ORP_INSTALL_OFFLINE:-0}" != 1 ]; then
+			find -P "$dest" -xdev ! -type l -exec chown -h www-data:www-data {} +
+		fi
+	done < <(find -P "$prev" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
+	# Restoring a preserved regular file puts the same bytes back. A new file
+	# is not created under /usr/local/share/svxlink: that tree is the bootstrap
+	# snapshot, and a share symlink removed earlier is not a regular file.
+	hold=$(p "/var/lib/openrepeater/module-preserve.${STAMP}")
+	if [ -d "$hold" ] && [ ! -L "$hold" ]; then
+		while IFS= read -r saved; do
+			rel=${saved#"$hold"}
+			install_carried_module_file "$saved" "$(p "$rel")"
+		done < <(find -P "$hold" -type f -print)
+	fi
+}
+
 # Classification is read-only. A refusal exits before the nginx trap is armed.
+preserve_helper_module_files
 if ! bench_classify_legacy_module_symlinks; then
 	exit 1
 fi
@@ -257,8 +406,7 @@ if [ "${ORP_INSTALL_OFFLINE:-0}" != 1 ] && [ "${ORP_INSTALL_SKIP_APT:-0}" != 1 ]
 	fi
 	# PHP is handled above and may move to the security candidate.
 	# These packages stay at the version already installed.
-	bench_apt install -y --no-install-recommends --no-upgrade \
-		nginx gpiod sudo sqlite3
+	bench_install_voice_packages
 	remove_service_block
 	orp_systemctl stop nginx || true
 	orp_systemctl disable nginx || true
@@ -348,6 +496,7 @@ if [ "${ORP_INSTALL_OFFLINE:-0}" != 1 ]; then
 	find -P "$web" -xdev ! -type l -exec chown -h www-data:www-data {} +
 fi
 bench_chown www-data:www-data "$web"
+carry_uploaded_modules
 install_web_anchor() {
 	local name=$1
 	local dest="$web/$name"
