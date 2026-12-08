@@ -140,6 +140,10 @@ if [ "$(cat "$good/outside/secret")" != "SECRET" ]; then
 	echo "FAIL: the outside file changed" >&2
 	exit 1
 fi
+if find "$good/var/lib/openrepeater" -maxdepth 1 -name 'module-preserve.*' | grep -q .; then
+	echo "FAIL: a module-preserve directory was left behind" >&2
+	exit 1
+fi
 echo "ok: an uploaded module survives install and a core module comes from the payload"
 
 linked="$tmp/linked"
@@ -156,12 +160,83 @@ if [ "$rc" -eq 0 ] || ! grep -q 'modules/LinkedMod is a symbolic link' "$tmp/lin
 	cat "$tmp/linked.err" >&2 || true
 	exit 1
 fi
-if [ -e "$linked/var/www/openrepeater/modules/LinkedMod" ] || [ -L "$linked/var/www/openrepeater/modules/LinkedMod" ]; then
-	echo "FAIL: the symlinked module was copied into the new tree" >&2
+if [ ! -L "$linked/var/www/openrepeater/modules/LinkedMod" ]; then
+	echo "FAIL: the refused install removed the live symlink" >&2
+	exit 1
+fi
+if compgen -G "$linked/var/www/openrepeater.previous.*" >/dev/null; then
+	echo "FAIL: a refused module symlink still moved the web tree" >&2
 	exit 1
 fi
 if [ "$(cat "$linked/outside/secret")" != "SECRET" ]; then
 	echo "FAIL: the symlink target was changed" >&2
 	exit 1
 fi
-echo "ok: a symlinked module directory is refused"
+echo "ok: a symlinked module directory is refused before the web tree moves"
+
+variant="$tmp/variant"
+seed_identity "$variant"
+orp_mkdir "$variant/var/www/openrepeater/modules/help" "$variant/var/www/openrepeater/modules/AlertMode"
+printf 'KEEP_HELP\n' > "$variant/var/www/openrepeater/modules/help/build_config.php"
+printf 'KEEP_ALERT\n' > "$variant/var/www/openrepeater/modules/AlertMode/build_config.php"
+set +e
+run_install "$variant" >"$tmp/variant.out" 2>"$tmp/variant.err"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ] || ! grep -q 'modules/help is a case-variant of a core module' "$tmp/variant.err"; then
+	echo "FAIL: modules/help was not refused rc=$rc" >&2
+	cat "$tmp/variant.err" >&2 || true
+	exit 1
+fi
+if [ "$(cat "$variant/var/www/openrepeater/modules/help/build_config.php")" != "KEEP_HELP" ] \
+	|| [ "$(cat "$variant/var/www/openrepeater/modules/AlertMode/build_config.php")" != "KEEP_ALERT" ] \
+	|| compgen -G "$variant/var/www/openrepeater.previous.*" >/dev/null; then
+	echo "FAIL: the case-variant refusal moved or dropped the live modules" >&2
+	exit 1
+fi
+echo "ok: a case-variant of a core module is refused before the web tree moves"
+
+newline="$tmp/newline"
+seed_identity "$newline"
+orp_mkdir "$newline/var/www/openrepeater/modules"
+mkdir "$newline/var/www/openrepeater/modules/bad"$'\n'"name"
+printf 'KEEP_NL\n' > "$newline/var/www/openrepeater/modules/bad"$'\n'"name/keep"
+set +e
+run_install "$newline" >"$tmp/newline.out" 2>"$tmp/newline.err"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ] || ! grep -q 'a modules entry contains a newline' "$tmp/newline.err"; then
+	echo "FAIL: a newline module name was not refused rc=$rc" >&2
+	cat "$tmp/newline.err" >&2 || true
+	exit 1
+fi
+if [ "$(cat "$newline/var/www/openrepeater/modules/bad"$'\n'"name/keep")" != "KEEP_NL" ] \
+	|| compgen -G "$newline/var/www/openrepeater.previous.*" >/dev/null; then
+	echo "FAIL: the newline refusal moved the live tree" >&2
+	exit 1
+fi
+echo "ok: a module name with a newline is refused before the web tree moves"
+
+modlink="$tmp/modlink"
+seed_identity "$modlink"
+orp_mkdir "$modlink/var/www/openrepeater/modules.real/AlertMode" "$modlink/outside"
+printf 'KEEP_REAL\n' > "$modlink/var/www/openrepeater/modules.real/AlertMode/build_config.php"
+printf 'SECRET\n' > "$modlink/outside/secret"
+ln -s modules.real "$modlink/var/www/openrepeater/modules"
+set +e
+run_install "$modlink" >"$tmp/modlink.out" 2>"$tmp/modlink.err"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ] || ! grep -q 'the modules directory is a symbolic link' "$tmp/modlink.err"; then
+	echo "FAIL: a symlinked modules directory was not refused rc=$rc" >&2
+	cat "$tmp/modlink.err" >&2 || true
+	exit 1
+fi
+if [ ! -L "$modlink/var/www/openrepeater/modules" ] \
+	|| [ "$(cat "$modlink/var/www/openrepeater/modules.real/AlertMode/build_config.php")" != "KEEP_REAL" ] \
+	|| compgen -G "$modlink/var/www/openrepeater.previous.*" >/dev/null \
+	|| [ "$(cat "$modlink/outside/secret")" != "SECRET" ]; then
+	echo "FAIL: the symlinked modules directory was followed or the tree was moved" >&2
+	exit 1
+fi
+echo "ok: a symlinked modules directory is refused and uploads are kept"

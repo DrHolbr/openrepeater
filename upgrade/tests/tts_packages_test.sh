@@ -18,6 +18,13 @@ log="$tmp/apt.log"
 cat > "$tmp/apt-get" <<'EOF'
 #!/bin/bash
 printf '%s\n' "$*" >> "${TTS_APT_LOG:?}"
+if [ "${TTS_APT_FAIL_PICO:-0}" = 1 ]; then
+	for arg in "$@"; do
+		if [ "$arg" = libttspico-utils ]; then
+			exit 100
+		fi
+	done
+fi
 exit 0
 EOF
 chmod 755 "$tmp/apt-get"
@@ -58,6 +65,15 @@ if grep -q 'warning: libttspico-utils' "$tmp/with.err"; then
 	exit 1
 fi
 echo "ok: flite sox espeak-ng and libttspico-utils are installed when non-free is enabled"
+
+TTS_APT_FAIL_PICO=1 run_packages >"$tmp/failpico.out" 2>"$tmp/failpico.err"
+if ! grep -q 'warning: libttspico-utils was not installed (apt refused the package)' "$tmp/failpico.err"; then
+	echo "FAIL: apt status 100 aborted or did not warn" >&2
+	cat "$tmp/failpico.err" >&2
+	exit 1
+fi
+echo "ok: a libttspico-utils apt failure warns and does not abort the install"
+unset TTS_APT_FAIL_PICO
 
 write_sources "main non-free-firmware"
 run_packages >"$tmp/without.out" 2>"$tmp/without.err"

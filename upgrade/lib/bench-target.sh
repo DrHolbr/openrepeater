@@ -888,7 +888,8 @@ bench_install_voice_packages() {
 	bench_apt install -y --no-install-recommends --no-upgrade \
 		nginx gpiod sudo sqlite3 flite sox espeak-ng
 	if bench_debian_nonfree_enabled; then
-		bench_apt install -y --no-install-recommends --no-upgrade libttspico-utils
+		bench_apt install -y --no-install-recommends --no-upgrade libttspico-utils || \
+			echo "warning: libttspico-utils was not installed (apt refused the package). pico2wave will be unavailable." >&2
 	else
 		echo "warning: libttspico-utils was not installed because Debian non-free is not enabled. pico2wave will be unavailable." >&2
 	fi

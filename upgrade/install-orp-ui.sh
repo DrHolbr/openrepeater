@@ -173,60 +173,73 @@ orp_core_module() {
 
 orp_module_name_ok() {
 	case "$1" in
-		''|*[!A-Za-z0-9_]*) return 1 ;;
+		''|*$'\n'*|*[!A-Za-z0-9_]*) return 1 ;;
 		[A-Za-z]*) [ "${#1}" -le 32 ] ;;
 		*) return 1 ;;
 	esac
 }
 
-# The helper copies Module<Name>.tcl as a regular file and writes
-# module-install/<Name>.list. This installer does not delete those regular
-# files. It does delete a share symlink whose target is inside the web
-# modules tree. Snapshot the regular files first, and copy a missing Tcl
-# file back from the carried module after that symlink is gone.
-module_share_prefix() {
-	if [ -f "$(p /usr/local/share/svxlink/events.tcl)" ] && [ ! -L "$(p /usr/local/share/svxlink/events.tcl)" ]; then
-		printf '%s' /usr/local/share/svxlink
-		return 0
-	fi
-	if [ -f "$(p /usr/share/svxlink/events.tcl)" ] && [ ! -L "$(p /usr/share/svxlink/events.tcl)" ]; then
-		printf '%s' /usr/share/svxlink
-		return 0
-	fi
-	printf '%s' /usr/local/share/svxlink
+# help / PARROT / echolink are not the payload's Help, Parrot, or EchoLink.
+orp_core_case_variant() {
+	local lower
+	orp_core_module "$1" && return 1
+	lower=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+	case "$lower" in
+		help|parrot|echolink) return 0 ;;
+	esac
+	return 1
 }
 
-preserve_helper_module_files() {
-	local modules name hold src rel
+# Same rule as an upload. A bad name or a symlinked modules directory exits
+# before the old tree is moved, so a retry still has the uploaded modules.
+validate_live_modules() {
+	local modules
 	modules=$(p /var/www/openrepeater/modules)
-	if [ ! -d "$modules" ] || [ -L "$modules" ]; then
+	if [ ! -e "$modules" ] && [ ! -L "$modules" ]; then
 		return 0
 	fi
-	hold=$(p "/var/lib/openrepeater/module-preserve.${STAMP}")
-	while IFS= read -r name; do
+	if [ -L "$modules" ]; then
+		echo "refused: the modules directory is a symbolic link" >&2
+		exit 6
+	fi
+	if [ ! -d "$modules" ]; then
+		echo "refused: the modules path is not a directory" >&2
+		exit 6
+	fi
+	orp_refuse_module_entries "$modules"
+}
+
+orp_refuse_module_entries() {
+	local modules=$1 name src
+	while IFS= read -r -d '' name; do
 		[ -n "$name" ] || continue
-		orp_module_name_ok "$name" || continue
-		orp_core_module "$name" && continue
-		src=$(p "/var/www/openrepeater/modules/${name}")
-		if [ -L "$src" ] || [ ! -d "$src" ]; then
+		case "$name" in
+			*$'\n'*)
+				echo "refused: a modules entry contains a newline" >&2
+				exit 6
+				;;
+		esac
+		src="$modules/$name"
+		if [ -L "$src" ]; then
+			echo "refused: modules/${name} is a symbolic link" >&2
+			exit 6
+		fi
+		if [ ! -d "$src" ]; then
 			continue
 		fi
-		for rel in \
-			"$(module_share_prefix)/modules.d/Module${name}.tcl" \
-			"$(module_share_prefix)/events.d/Module${name}.tcl" \
-			"/var/lib/openrepeater/module-install/${name}.list"
-		do
-			src=$(p "$rel")
-			if [ -f "$src" ] && [ ! -L "$src" ]; then
-				bench_anchor_dir "$(dirname "$hold$rel")"
-				cp "$src" "$hold$rel"
-			fi
-		done
-	done < <(find -P "$modules" -mindepth 1 -maxdepth 1 -printf '%f\n')
+		if ! orp_module_name_ok "$name"; then
+			echo "refused: modules/${name} is not a single module name" >&2
+			exit 6
+		fi
+		if orp_core_case_variant "$name"; then
+			echo "refused: modules/${name} is a case-variant of a core module" >&2
+			exit 6
+		fi
+	done < <(find -P "$modules" -mindepth 1 -maxdepth 1 -printf '%f\0')
 }
 
 copy_tree_nofollow() {
-	local src=$1 dest=$2 rel
+	local src=$1 dest=$2 rel pause
 	if [ -L "$src" ] || [ ! -d "$src" ]; then
 		return 1
 	fi
@@ -240,45 +253,48 @@ copy_tree_nofollow() {
 		esac
 	done < <(cd "$src" && find -P . -mindepth 1 -print | sed 's|^\./||')
 	mkdir "$dest"
+	pause=${ORP_CARRY_PAUSE_FILE:-}
+	if [ -n "$pause" ]; then
+		: > "${pause}.ready"
+		while [ -e "$pause" ]; do
+			sleep 0.05
+		done
+	fi
+	# The name can be replaced after mkdir. Do not extract through that swap.
+	if [ -L "$dest" ] || [ ! -d "$dest" ]; then
+		[ -L "$dest" ] && rm -f -- "$dest"
+		return 1
+	fi
 	tar -C "$src" -cf - . | tar -C "$dest" --no-same-permissions --no-same-owner -xf -
+	if [ -L "$dest" ] || [ ! -d "$dest" ]; then
+		[ -L "$dest" ] && rm -f -- "$dest"
+		return 1
+	fi
+	# The source tree can change after the scan. A fifo, socket, or symlink
+	# in the copy is removed with the copy; it is not left behind.
+	if find -P "$dest" -xdev ! -type f ! -type d -print -quit | grep -q .; then
+		rm -rf -- "$dest"
+		return 1
+	fi
 	bench_publish_tree_modes "$dest"
 }
 
-install_carried_module_file() {
-	local src=$1 dest=$2
-	if [ -e "$dest" ] || [ -L "$dest" ]; then
-		return 0
-	fi
-	if [ ! -f "$src" ] || [ -L "$src" ]; then
-		return 0
-	fi
-	bench_anchor_dir "$(dirname "$dest")"
-	cp "$src" "$dest"
-	bench_chmod 644 "$dest"
-	if [ "$(id -u)" -eq 0 ]; then
-		bench_chown root:root "$dest"
-	fi
-}
-
 carry_uploaded_modules() {
-	local prev name src dest hold rel saved
+	local prev name src dest
 	prev="${web}.previous.${STAMP}/modules"
-	if [ ! -d "$prev" ] || [ -L "$prev" ]; then
+	if [ -L "$prev" ]; then
+		echo "refused: the modules directory is a symbolic link" >&2
+		exit 6
+	fi
+	if [ ! -d "$prev" ]; then
 		return 0
 	fi
-	while IFS= read -r name; do
+	orp_refuse_module_entries "$prev"
+	while IFS= read -r -d '' name; do
 		[ -n "$name" ] || continue
 		src="$prev/$name"
-		if [ -L "$src" ]; then
-			echo "refused: modules/${name} is a symbolic link" >&2
-			exit 6
-		fi
-		if [ ! -d "$src" ]; then
+		if [ -L "$src" ] || [ ! -d "$src" ]; then
 			continue
-		fi
-		if ! orp_module_name_ok "$name"; then
-			echo "refused: modules/${name} is not a single module name" >&2
-			exit 6
 		fi
 		if orp_core_module "$name"; then
 			continue
@@ -294,24 +310,12 @@ carry_uploaded_modules() {
 			echo "refused: modules/${name} contains a symbolic link or an unsafe path" >&2
 			exit 6
 		fi
-		if [ "${ORP_INSTALL_OFFLINE:-0}" != 1 ]; then
-			find -P "$dest" -xdev ! -type l -exec chown -h www-data:www-data {} +
-		fi
-	done < <(find -P "$prev" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
-	# Restoring a preserved regular file puts the same bytes back. A new file
-	# is not created under /usr/local/share/svxlink: that tree is the bootstrap
-	# snapshot, and a share symlink removed earlier is not a regular file.
-	hold=$(p "/var/lib/openrepeater/module-preserve.${STAMP}")
-	if [ -d "$hold" ] && [ ! -L "$hold" ]; then
-		while IFS= read -r saved; do
-			rel=${saved#"$hold"}
-			install_carried_module_file "$saved" "$(p "$rel")"
-		done < <(find -P "$hold" -type f -print)
-	fi
+	done < <(find -P "$prev" -mindepth 1 -maxdepth 1 -printf '%f\0')
 }
 
-# Classification is read-only. A refusal exits before the nginx trap is armed.
-preserve_helper_module_files
+# Classification is read-only. A refusal exits before the nginx trap is armed
+# and before the old web tree is moved.
+validate_live_modules
 if ! bench_classify_legacy_module_symlinks; then
 	exit 1
 fi
@@ -492,11 +496,13 @@ bench_publish_tree_modes "$stage"
 tar -C "$stage" --exclude=.git --exclude=dev --exclude=upgrade --exclude=install -cf - . \
 	| tar -C "$web" --no-same-permissions --no-same-owner -xf -
 bench_publish_tree_modes "$web"
+# Carry while $web and $web/modules are still root-owned, so the web user
+# cannot swap a carried directory for a symlink under root's tar.
+carry_uploaded_modules
 if [ "${ORP_INSTALL_OFFLINE:-0}" != 1 ]; then
 	find -P "$web" -xdev ! -type l -exec chown -h www-data:www-data {} +
 fi
 bench_chown www-data:www-data "$web"
-carry_uploaded_modules
 install_web_anchor() {
 	local name=$1
 	local dest="$web/$name"

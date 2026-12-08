@@ -161,18 +161,16 @@ class TTS {
 
 	private static function synth_pic02wave($text, $raw_wav, $s) {
 		$pic02wave = self::find_pic02wave();
-		if ($pic02wave === '') { self::logln('pic02wave not found'); return false; }
-		
-		// pic02wave reads from stdin and writes to file
-		$txt = $raw_wav.'.txt';
-		@file_put_contents($txt, $text);
-		
-		$cmd = 'cat '.escapeshellarg($txt).' | '.$pic02wave.' > '.escapeshellarg($raw_wav).' 2>/dev/null';
+		if ($pic02wave === '') { self::logln('pico2wave not found'); return false; }
+		$lang = isset($s['tts_pic02wave_voice']) ? (string) $s['tts_pic02wave_voice'] : '';
+		if (!preg_match('/^[a-z]{2}-[A-Z]{2}$/', $lang)) {
+			$lang = 'en-US';
+		}
+		// Trixie's pico2wave exits 1 unless -w names the output file.
+		$cmd = escapeshellarg($pic02wave).' -l '.escapeshellarg($lang).' -w '.escapeshellarg($raw_wav).' '.escapeshellarg($text).' 2>/dev/null';
 		@exec($cmd, $o, $rc);
-		@unlink($txt);
-		
 		$ok = ($rc === 0 && file_exists($raw_wav) && filesize($raw_wav) > 0);
-		self::logln('pic02wave '.($ok ? 'OK' : 'FAIL rc='.$rc).' -> '.basename($raw_wav));
+		self::logln('pico2wave '.($ok ? 'OK' : 'FAIL rc='.$rc).' -> '.basename($raw_wav));
 		return $ok;
 	}
 
