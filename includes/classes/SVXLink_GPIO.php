@@ -3,6 +3,8 @@
 # SXVLink GPIO Config Class
 #####################################################################################################
 
+require_once __DIR__ . '/GpioMap.php';
+
 class SVXLink_GPIO {
 
     private $gpioArray;
@@ -52,18 +54,37 @@ class SVXLink_GPIO {
 	###############################################
 
 
-	public function build_gpio_config() {
-		if (BenchGuard::detect()->isBench()) {
-			return $this->build_bench_gpio_config();
+	private function sysfsToken($number, $active) {
+		$resolved = GpioMap::resolvePublish($number, $active);
+		if ($resolved['kind'] !== 'gpiod' || $resolved['sysfs'] === null) {
+			return '';
 		}
-		
+		return 'gpio' . $resolved['sysfs'];
+	}
+
+	private function sysfsList($numbers, $active) {
+		$tokens = array();
+		foreach ($numbers as $number) {
+			$token = $this->sysfsToken($number, $active);
+			if ($token !== '') {
+				$tokens[] = $token;
+			}
+		}
+		return implode(' ', $tokens);
+	}
+
+	public function build_gpio_config() {
 		$this->process_gpio_pins();
-		
-		// Reformat arrays into space delminated lists of gpio pin numbers prefixed with 'gpio'
-		if (!empty($this->gpioInHighArray)) { $gpioInHighString = 'gpio'. implode(' gpio', $this->gpioInHighArray); } else { $gpioInHighString = ''; }
-		if (!empty($this->gpioInLowArray)) { $gpioInLowString = 'gpio'. implode(' gpio', $this->gpioInLowArray); } else { $gpioInLowString = ''; }
-		if (!empty($this->gpioOutHighArray)) { $gpioOutHighString = 'gpio'. implode(' gpio', $this->gpioOutHighArray); } else { $gpioOutHighString = ''; }
-		if (!empty($this->gpioOutLowArray)) { $gpioOutLowString = 'gpio'. implode(' gpio', $this->gpioOutLowArray); } else { $gpioOutLowString = ''; }
+
+		// gpioN in this file is the sysfs id the exporter writes to
+		// /sys/class/gpio/export. BCM n is soc_base+n (512+n on this Pi).
+		// A legacy MCP23017 id is that chip's live base plus (id-496), and
+		// only when a chip label contains mcp23017. The firmware expander
+		// is not that chip. A missing base is omitted rather than written raw.
+		$gpioInHighString = $this->sysfsList($this->gpioInHighArray, 'high');
+		$gpioInLowString = $this->sysfsList($this->gpioInLowArray, 'low');
+		$gpioOutHighString = $this->sysfsList($this->gpioOutHighArray, 'high');
+		$gpioOutLowString = $this->sysfsList($this->gpioOutLowArray, 'low');
 
 		$gpioConfigFile = '
 			###############################################################################
@@ -106,24 +127,6 @@ class SVXLink_GPIO {
 		$gpioConfigFile = trim(preg_replace('/\t+/', '', $gpioConfigFile));
 
 		return $gpioConfigFile;
-	}
-
-
-	private function build_bench_gpio_config() {
-		$lines = array();
-		$lines[] = '# Bench GPIO preview. Read-only. No sysfs path. No pins are exported.';
-		$lines[] = '# Outputs are disconnected. Do not copy this file onto the radio.';
-		foreach ($this->gpioArray as $row) {
-			$num = isset($row['gpio_num']) ? $row['gpio_num'] : '';
-			$dir = isset($row['direction']) ? $row['direction'] : '';
-			$active = isset($row['active']) ? $row['active'] : '';
-			$lines[] = '# stored gpio_num=' . $num . ' direction=' . $dir . ' active=' . $active . ' (not configured)';
-		}
-		$lines[] = 'GPIO_IN_HIGH=""';
-		$lines[] = 'GPIO_IN_LOW=""';
-		$lines[] = 'GPIO_OUT_HIGH=""';
-		$lines[] = 'GPIO_OUT_LOW=""';
-		return implode("\n", $lines) . "\n";
 	}
 
 

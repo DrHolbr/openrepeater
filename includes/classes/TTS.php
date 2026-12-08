@@ -23,7 +23,6 @@
 class TTS {
 
 	private static $db_path    = '/var/lib/openrepeater/db/openrepeater.db';
-	private static $log_file   = '/tmp/orp_tts.log';
 
 	// ── Defaults (also used as the seed for missing settings rows) ──────────
 	public static function defaults() {
@@ -38,7 +37,7 @@ class TTS {
 	}
 
 	private static function logln($m) {
-		@file_put_contents(self::$log_file, '['.date('c').'] '.$m."\n", FILE_APPEND);
+		error_log('orp tts: '.$m);
 	}
 
 	// ── Settings: bootstrap defaults (INSERT OR IGNORE) and read ────────────
@@ -82,7 +81,7 @@ class TTS {
 	}
 
 	public static function find_pic02wave() {
-		return self::find_bin('pic02wave', ['/usr/bin/pic02wave', '/usr/local/bin/pic02wave']);
+		return self::find_bin('pico2wave', ['/usr/bin/pico2wave', '/usr/local/bin/pico2wave', '/usr/bin/pic02wave', '/usr/local/bin/pic02wave']);
 	}
 
 	public static function find_sox() {
@@ -131,7 +130,7 @@ class TTS {
 		if ($sox) {
 			$gain = (float)$s['tts_gain_db'];
 			$gain_arg = ($gain != 0.0) ? ' gain '.escapeshellarg(sprintf('%.2f', $gain)) : '';
-			exec($sox.' '.escapeshellarg($raw).' -r '.$rate.' -c 1 -b 16 '.escapeshellarg($out_wav).$gain_arg.' 2>>'.escapeshellarg(self::$log_file), $o, $rc);
+			exec($sox.' '.escapeshellarg($raw).' -r '.$rate.' -c 1 -b 16 '.escapeshellarg($out_wav).$gain_arg.' 2>/dev/null', $o, $rc);
 			if ($rc === 0 && file_exists($out_wav) && filesize($out_wav) > 0) {
 				@unlink($raw);
 				return true;
@@ -151,7 +150,7 @@ class TTS {
 		$txt = $raw_wav.'.txt';
 		@file_put_contents($txt, $text);
 		
-		$cmd = $flite.' -voice '.escapeshellarg($voice).' -f '.escapeshellarg($txt).' -o '.escapeshellarg($raw_wav).' 2>>'.escapeshellarg(self::$log_file);
+		$cmd = $flite.' -voice '.escapeshellarg($voice).' -f '.escapeshellarg($txt).' -o '.escapeshellarg($raw_wav).' 2>/dev/null';
 		@exec($cmd, $o, $rc);
 		@unlink($txt);
 		
@@ -162,18 +161,16 @@ class TTS {
 
 	private static function synth_pic02wave($text, $raw_wav, $s) {
 		$pic02wave = self::find_pic02wave();
-		if ($pic02wave === '') { self::logln('pic02wave not found'); return false; }
-		
-		// pic02wave reads from stdin and writes to file
-		$txt = $raw_wav.'.txt';
-		@file_put_contents($txt, $text);
-		
-		$cmd = 'cat '.escapeshellarg($txt).' | '.$pic02wave.' > '.escapeshellarg($raw_wav).' 2>>'.escapeshellarg(self::$log_file);
+		if ($pic02wave === '') { self::logln('pico2wave not found'); return false; }
+		$lang = isset($s['tts_pic02wave_voice']) ? (string) $s['tts_pic02wave_voice'] : '';
+		if (!preg_match('/^[a-z]{2}-[A-Z]{2}$/', $lang)) {
+			$lang = 'en-US';
+		}
+		// Trixie's pico2wave exits 1 unless -w names the output file.
+		$cmd = escapeshellarg($pic02wave).' -l '.escapeshellarg($lang).' -w '.escapeshellarg($raw_wav).' -- '.escapeshellarg($text).' 2>/dev/null';
 		@exec($cmd, $o, $rc);
-		@unlink($txt);
-		
 		$ok = ($rc === 0 && file_exists($raw_wav) && filesize($raw_wav) > 0);
-		self::logln('pic02wave '.($ok ? 'OK' : 'FAIL rc='.$rc).' -> '.basename($raw_wav));
+		self::logln('pico2wave '.($ok ? 'OK' : 'FAIL rc='.$rc).' -> '.basename($raw_wav));
 		return $ok;
 	}
 
@@ -181,7 +178,7 @@ class TTS {
 		$espeak = self::find_espeak();
 		if ($espeak === '') { self::logln('espeak not found'); return false; }
 		$voice = $s['tts_espeak_voice'] ?: 'en-us';
-		$cmd = $espeak.' -v '.escapeshellarg($voice).' -w '.escapeshellarg($raw_wav).' '.escapeshellarg($text).' 2>>'.escapeshellarg(self::$log_file);
+		$cmd = $espeak.' -v '.escapeshellarg($voice).' -w '.escapeshellarg($raw_wav).' '.escapeshellarg($text).' 2>/dev/null';
 		@exec($cmd, $o, $rc);
 		$ok = (file_exists($raw_wav) && filesize($raw_wav) > 0);
 		self::logln('espeak '.($ok ? 'OK' : 'FAIL rc='.$rc).' voice='.$voice.' -> '.basename($raw_wav));
@@ -194,7 +191,7 @@ class TTS {
 		$parts = [];
 		$parts[] = 'Engine: '.$s['tts_engine'];
 		$parts[] = 'flite: '.(self::find_flite() ? 'available' : 'NOT found');
-		$parts[] = 'pic02wave: '.(self::find_pic02wave() ? 'available' : 'NOT found');
+		$parts[] = 'pico2wave: '.(self::find_pic02wave() ? 'available' : 'NOT found');
 		$parts[] = 'espeak: '.(self::find_espeak() ? 'available' : 'NOT found');
 		$parts[] = 'sox: '.(self::find_sox() ? 'available' : 'NOT found');
 		return implode(' · ', $parts);

@@ -3,6 +3,9 @@
 # SXVLink Config Class
 #####################################################################################################
 
+require_once __DIR__ . '/GpioMap.php';
+require_once __DIR__ . '/AudioMap.php';
+
 class SVXLink {
 
     private $settingsArray;
@@ -12,6 +15,11 @@ class SVXLink {
 	private $logics = array();
 	private $links = array();
 	private $orpFileHeader;
+	private $publishFailed = false;
+	private $moduleConflict = '';
+	private $audioDegraded = array();
+	private $udpUsed = array();
+	private $identificationGate = false;
     private $web_path = '/var/www/openrepeater/';	
 
 	public function __construct($settingsArray, $portsArray, $modulesArray) {
@@ -37,6 +45,71 @@ class SVXLink {
 	# Build Module Config Files
 	###############################################
 
+	private function moduleEnabled($cur_mod) {
+		return $cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true';
+	}
+
+	private function enabledModuleConfNames() {
+		$keep = array();
+		foreach ($this->modulesArray as $cur_mod) {
+			if (!is_array($cur_mod) || !$this->moduleEnabled($cur_mod)) {
+				continue;
+			}
+			$name = isset($cur_mod['svxlinkName']) ? (string)$cur_mod['svxlinkName'] : '';
+			if (preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+				continue;
+			}
+			$keep['Module'.$name.'.conf'] = true;
+		}
+		return $keep;
+	}
+
+	// Drop leftover Module*.conf files in the staged directory. Symlinks are
+	// left in place. Only regular files in that directory are removed.
+	private function removeStaleStagedModuleConfs($keep) {
+		$dir = '/var/lib/openrepeater/staged';
+		if (PathGuard::testFixture()) {
+			$root = getenv('ORP_ROOT');
+			if (!is_string($root) || $root === '' || $root[0] !== '/' || strpos($root, '..') !== false) {
+				return;
+			}
+			$dir = rtrim($root, '/') . $dir;
+		}
+		if (!is_dir($dir) || is_link($dir)) {
+			return;
+		}
+		$entries = scandir($dir);
+		if (!is_array($entries)) {
+			return;
+		}
+		foreach ($entries as $entry) {
+			if (preg_match('/^Module[A-Za-z0-9_]+\.conf$/', $entry) !== 1) {
+				continue;
+			}
+			$path = $dir . '/' . $entry;
+			if (is_link($path) || !is_file($path)) {
+				continue;
+			}
+			if (isset($keep[$entry])) {
+				continue;
+			}
+			unlink($path);
+		}
+	}
+
+	// The included build file must not share this method's variables.
+	// AlertMode loops `foreach ($prompts as $name => ...)` and would otherwise
+	// publish Moduleaccess_denied.conf.
+	private function loadModuleBuild($file, $cur_mod) {
+		$load = static function ($file, $cur_mod) {
+			$module_config_array = array();
+			include $file;
+			return is_array($module_config_array) ? $module_config_array : array();
+		};
+		$built = $load($file, $cur_mod);
+		return is_array($built) ? $built : array();
+	}
+
 	public function build_module_list() {
 
 		$this->write_module_configs();
@@ -53,31 +126,56 @@ class SVXLink {
 
 	public function write_module_configs() {
 		$this->modulesListArray = array();
+		$seenIds = array();
+		foreach($this->modulesArray as $cur_mod) {
+			if (!($cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true')) {
+				continue;
+			}
+			$id = isset($cur_mod['svxlinkID']) ? (string)$cur_mod['svxlinkID'] : '';
+			$name = isset($cur_mod['svxlinkName']) ? (string)$cur_mod['svxlinkName'] : '';
+			if ($id !== '' && isset($seenIds[$id])) {
+				$this->moduleConflict = 'module ID '.$id.' is used by Module'.$seenIds[$id].' and Module'.$name;
+				$this->publishFailed = true;
+				return;
+			}
+			if ($id !== '') {
+				$seenIds[$id] = $name;
+			}
+		}
+		$this->removeStaleStagedModuleConfs($this->enabledModuleConfNames());
 		foreach($this->modulesArray as $cur_mod) { 
-			if ($cur_mod['moduleEnabled']==1) {
+			if ($cur_mod['moduleEnabled']==1 || $cur_mod['moduleEnabled']==='1' || strtolower((string)$cur_mod['moduleEnabled'])==='true') {
 				$module_config_array = array();
-				
-				// Add Module name to array to output list in logic section
-				$this->modulesListArray[] = 'Module'.$cur_mod['svxlinkName'];
-						
-				// Build Module Configuration
-				$mod_build_file = $this->web_path . 'modules/' . $cur_mod['svxlinkName'] . '/build_config.php';
-				if (file_exists($mod_build_file)) {
-					// Module has a build file...use it.
-					include($mod_build_file);
-		
+				$name = isset($cur_mod['svxlinkName']) ? (string) $cur_mod['svxlinkName'] : '';
+				$core = in_array($name, array('Help', 'Parrot', 'EchoLink'), true);
+				$token = preg_match('/^[A-Za-z][A-Za-z0-9_]{0,31}$/', $name) === 1;
+				$mod_build_file = ($token) ? $this->fixturePath('/var/www/openrepeater/modules/' . $name . '/build_config.php') : '';
+				if (!$core) {
+					// A stub with no PLUGIN_NAME makes SvxLink load Module<Name>.so.
+					// An uploaded module whose files were dropped on upgrade must
+					// fail the publish instead of restarting svxlink.
+					if (!$token || !is_file($mod_build_file) || is_link($mod_build_file)) {
+						$shown = $token ? $name : 'the selected module';
+						$this->moduleConflict = 'module files for ' . $shown . ' are missing; re-upload the module';
+						$this->publishFailed = true;
+						return;
+					}
+					$module_config_array = $this->loadModuleBuild($mod_build_file, $cur_mod);
+				} elseif ($token && file_exists($mod_build_file) && !is_link($mod_build_file)) {
+					$module_config_array = $this->loadModuleBuild($mod_build_file, $cur_mod);
 				} else {
-					// Module doesn't have a build file so create minimal configuration
-					$module_config_array['Module'.$cur_mod['svxlinkName']] = [
-						'NAME' => $cur_mod['svxlinkName'],
+					$module_config_array['Module'.$name] = [
+						'NAME' => $name,
 						'ID' => $cur_mod['svxlinkID'],
-						'TIMEOUT' => '60',				
+						'TIMEOUT' => '60',
 					];
 				}
-								
-				// Write out Module Config File for SVXLink
-				$this->write_config($module_config_array, 'Module'.$cur_mod['svxlinkName'].'.conf', 'ini');
-		
+
+				// The build file has its own $name. The published file is the
+				// module row, not whatever that file assigned.
+				$name = isset($cur_mod['svxlinkName']) ? (string) $cur_mod['svxlinkName'] : '';
+				$this->modulesListArray[] = 'Module'.$name;
+				$this->write_config($module_config_array, 'Module'.$name.'.conf', 'ini');
 			} 
 		}
 	}
@@ -90,8 +188,7 @@ class SVXLink {
 
 	public function build_global() {
 		$logicsList = implode(",", $this->logics); // Convert array to CSV.
-		
-		$global_array['MODULE_PATH'] = '/usr/lib/arm-linux-gnueabihf/svxlink';
+		$global_array['MODULE_PATH'] = self::modulePath(self::svxlinkPrefix());
 		$global_array['LOGICS'] = $logicsList;
 		$global_array['CFG_DIR'] = 'svxlink.d';
 		$global_array['TIMESTAMP_FORMAT'] = '"%c"';
@@ -113,16 +210,88 @@ class SVXLink {
 	# Build RX Port
 	###############################################
 
+	private function audioDeviceParts($value) {
+		$parts = explode('|', (string)$value);
+		$channel = array_key_exists(1, $parts) ? $parts[1] : '0';
+		return array($parts[0], $channel);
+	}
+
+	public static function svxlinkPrefix() {
+		$override = getenv('ORP_SVXLINK_PREFIX');
+		if (PathGuard::testFixture() && is_string($override) && $override !== '') {
+			if ($override[0] === '/' && strpos($override, "\0") === false && strpos($override, '..') === false) {
+				return rtrim($override, '/');
+			}
+			return '/orp-no-such-svxlink-prefix';
+		}
+		if (is_file('/usr/local/share/svxlink/events.tcl')) {
+			return '/usr/local';
+		}
+		if (is_file('/usr/share/svxlink/events.tcl')) {
+			return '/usr';
+		}
+		return '/usr/local';
+	}
+
+	public static function modulePluginSo($name) {
+		if (!is_string($name) || preg_match('/^[A-Za-z0-9_]+$/', $name) !== 1) {
+			return false;
+		}
+		$files = array('Module'.$name.'.so', $name.'.so');
+		$dirs = array();
+		$env = getenv('ORP_SVXLINK_MODULE_DIR');
+		if (is_string($env) && $env !== '' && $env[0] === '/' && !is_link($env) && is_dir($env)) {
+			$dirs[] = $env;
+		}
+		$dirs[] = self::modulePath(self::svxlinkPrefix());
+		foreach ($dirs as $dir) {
+			foreach ($files as $file) {
+				$path = rtrim($dir, '/') . '/' . $file;
+				if (is_link($path) || !is_file($path)) {
+					continue;
+				}
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public static function modulePath($prefix) {
+		$candidates = array(
+			$prefix . '/lib/aarch64-linux-gnu/svxlink',
+			$prefix . '/lib/arm-linux-gnueabihf/svxlink',
+			$prefix . '/lib/x86_64-linux-gnu/svxlink',
+			$prefix . '/lib/svxlink/modules',
+			$prefix . '/lib/svxlink',
+		);
+		foreach ($candidates as $path) {
+			if (is_dir($path)) {
+				return $path;
+			}
+		}
+		return $prefix . '/lib/aarch64-linux-gnu/svxlink';
+	}
+
 	public function build_rx($curPort) {
-		$audio_dev = explode("|", $this->portsArray[$curPort]['rxAudioDev']);
+		list($audioDevice, $audioChannel) = $this->audioDeviceParts($this->portsArray[$curPort]['rxAudioDev']);
+		$captureMissing = !AudioMap::hasEndpoint($audioDevice, 'capture');
+		if ($captureMissing) {
+			$fallback = $this->udpStandIn('RX', $curPort);
+			$this->noteAudio('RX', $audioDevice, $fallback);
+			$audioDevice = $fallback;
+		}
 		
 		$rx_array['RX_Port'.$curPort] = [
 			'TYPE' => 'Local',
-			'AUDIO_DEV' => $audio_dev[0],
-			'AUDIO_CHANNEL' => $audio_dev[1],
+			'AUDIO_DEV' => $audioDevice,
+			'AUDIO_CHANNEL' => $audioChannel,
 		];
 	
-		if (strtolower($this->portsArray[$curPort]['rxMode']) == 'vox') {
+		if ($captureMissing) {
+			// No capture device: do not publish the missing ALSA name, and do
+			// not leave CTCSS on a receiver that cannot hear.
+			$rx_array['RX_Port'.$curPort] += $this->heldClosedSquelch();
+		} elseif (strtolower($this->portsArray[$curPort]['rxMode']) == 'vox') {
 			// VOX Squelch Mode
 			$rx_array['RX_Port'.$curPort] += [
 				'SQL_DET' => $this->settingsArray['rxTone'] ? 'CTCSS' : 'VOX',
@@ -131,16 +300,30 @@ class SVXLink {
 				'SQL_HANGTIME' => '1000',
 			];
 
-		} else {
-			// COS Squelch Mode
+		} elseif ($this->settingsArray['rxTone']) {
 			$rx_array['RX_Port'.$curPort] += [
-				'SQL_DET' => $this->settingsArray['rxTone'] ? 'CTCSS' : 'GPIO',
-				'GPIO_SQL_PIN' => 'gpio' . $this->portsArray[$curPort]['rxGPIO'],
+				'SQL_DET' => 'CTCSS',
 				'SQL_HANGTIME' => '10',
 			];
+		} else {
+			$pin = isset($this->portsArray[$curPort]['rxGPIO']) ? $this->portsArray[$curPort]['rxGPIO'] : '';
+			$active = isset($this->portsArray[$curPort]['rxGPIO_active']) ? $this->portsArray[$curPort]['rxGPIO_active'] : 'high';
+			$resolved = GpioMap::resolvePublish($pin, $active);
+			if ($resolved['kind'] === 'gpiod') {
+				$rx_array['RX_Port'.$curPort] += [
+					'SQL_DET' => 'GPIOD',
+					'SQL_GPIOD_CHIP' => $resolved['chip'],
+					'SQL_GPIOD_LINE' => $resolved['line'],
+					'SQL_HANGTIME' => '10',
+				];
+			} else {
+				// empty, whitespace, unresolved, and a missing expander.
+				// 26.05.2 has no SQL_DET=NONE.
+				$rx_array['RX_Port'.$curPort] += $this->heldClosedSquelch();
+			}
 		}
 
-		if ($this->settingsArray['rxTone']) {
+		if (!$captureMissing && $this->settingsArray['rxTone']) {
 			$rx_array['RX_Port'.$curPort] += [
 				'CTCSS_FQ' => $this->settingsArray['rxTone'],
 				'CTCSS_OPEN_THRESH' => $this->settingsArray['rxCtcssOpenThresh'] ?: '10',
@@ -160,8 +343,31 @@ class SVXLink {
 			'DTMF_DEC_TYPE' => 'INTERNAL',
 			'DTMF_MUTING' => '1',
 			'DTMF_HANGTIME' => '100',
-			'DTMF_SERIAL' => '/dev/ttyS0',
 		];
+		$decoder = isset($this->settingsArray['dtmfDecoder']) ? strtoupper((string)$this->settingsArray['dtmfDecoder']) : '';
+		if ($captureMissing) {
+			// DTMF and Sel5 sit in front of the squelch valve (LocalRxBase.cpp
+			// around the voiceband splitter). Logic runs a finished DTMF
+			// command while the squelch is closed, and simplex will transmit.
+			// 26.05.2 treats DTMF_DEC_TYPE=NONE and SEL5_DEC_TYPE=NONE as off.
+			// 1750_MUTING and the AFSK demodulators are the other in-band
+			// detectors; they stay off so a tone cannot open or key anything.
+			$rx_array['RX_Port'.$curPort]['DTMF_DEC_TYPE'] = 'NONE';
+			$rx_array['RX_Port'.$curPort]['SEL5_DEC_TYPE'] = 'NONE';
+			$rx_array['RX_Port'.$curPort]['1750_MUTING'] = '0';
+			$rx_array['RX_Port'.$curPort]['IB_AFSK_ENABLE'] = '0';
+			$rx_array['RX_Port'.$curPort]['OB_AFSK_ENABLE'] = '0';
+			unset($rx_array['RX_Port'.$curPort]['DTMF_SERIAL']);
+			// RepeaterLogic opens and keys TX on these even when the squelch
+			// valve is shut (RepeaterLogic.cpp OPEN_ON_1750 adds a 1750
+			// detector; OPEN_ON_DTMF/SEL5/CTCSS do the same for digits and
+			// tone). They are not written by the UI. Strip them so a template
+			// cannot leave one in a capture-missing config.
+			$rx_array['RX_Port'.$curPort] = $this->stripInbandOpen($rx_array['RX_Port'.$curPort]);
+		} elseif ($decoder === 'SERIAL') {
+			$rx_array['RX_Port'.$curPort]['DTMF_DEC_TYPE'] = 'SERIAL';
+			$rx_array['RX_Port'.$curPort]['DTMF_SERIAL'] = '/dev/ttyS0';
+		}
 	
 		return $rx_array;
 	}
@@ -172,25 +378,186 @@ class SVXLink {
 	# Build TX Port
 	###############################################
 
+	private function heldClosedSquelch() {
+		// 26.05.2 has no SQL_DET=NONE. VOX_THRESH is a short and
+		// 32767 is its maximum: the window must average 10.7 squared
+		// full scale. Deemphasis feeds the squelch with +12 dB
+		// (Emphasis.h outputGain), so a clipped low tone or a pinned DC
+		// input opens it. DEEMPHASIS=0 leaves only the 48k->16k
+		// decimator, whose |h| sum is 1.79, so the peak is 3.2 squared
+		// full scale and the window cannot reach 10.7.
+		// This key is set before the shared block, so += keeps it.
+		return array(
+			'SQL_DET' => 'VOX',
+			'VOX_FILTER_DEPTH' => '150',
+			'VOX_THRESH' => '32767',
+			'DEEMPHASIS' => '0',
+			'SQL_HANGTIME' => '10',
+		);
+	}
+
+	// Test harness only. A real publish never sets ORP_SEAL_PROBE, so this
+	// leaves the config alone. The probe plants the in-band keys the seal
+	// must remove, which makes a deleted seal visible in the written file.
+	public function applySealProbe($config) {
+		if (getenv('ORP_BENCH_TEST_HARNESS') !== '1' || getenv('ORP_SEAL_PROBE') !== '1' || !is_array($config)) {
+			return $config;
+		}
+		$rx = array(
+			'DTMF_DEC_TYPE' => 'INTERNAL',
+			'DTMF_SERIAL' => '/dev/ttyS0',
+			'SEL5_DEC_TYPE' => 'INTERNAL',
+			'1750_MUTING' => '1',
+			'IB_AFSK_ENABLE' => '1',
+			'OB_AFSK_ENABLE' => '1',
+			'SQL_DET' => 'CTCSS',
+			'CTCSS_FQ' => '100.0',
+		);
+		$logic = array(
+			'OPEN_ON_1750' => '500',
+			'OPEN_ON_SEL5' => '12345',
+			'OPEN_ON_CTCSS' => '100',
+			'OPEN_ON_DTMF' => '*',
+			'CLOSE_ON_SEL5' => '12345',
+			'SEL5_MACRO_RANGE' => '00000',
+			'CTCSS_TO_TG' => '1',
+		);
+		foreach ($config as $name => $section) {
+			if (!is_array($section)) {
+				continue;
+			}
+			// Only ports the seal will strip, so a stray probe flag can never
+			// leave an in-band opener on a working receiver.
+			if (preg_match('/(?:^RX_Port|_Port)(\d+)$/', (string) $name, $port) !== 1 || !$this->portCaptureMissing((int) $port[1])) {
+				continue;
+			}
+			if (strncmp((string) $name, 'RX_', 3) === 0) {
+				$config[$name] = array_merge($section, $rx);
+			}
+			if (preg_match('/^ORP_(Repeater|Simplex)Logic_Port/', (string) $name) === 1) {
+				$config[$name] = array_merge($section, $logic);
+			}
+		}
+		return $config;
+	}
+
+	public function sealPublishedConfig($config) {
+		if (!is_array($config)) {
+			return $config;
+		}
+		foreach ($this->portsArray as $portNum => $port) {
+			if (!$this->portCaptureMissing($portNum)) {
+				continue;
+			}
+			$rxName = 'RX_Port' . $portNum;
+			if (isset($config[$rxName]) && is_array($config[$rxName])) {
+				$config[$rxName] = $this->forceCaptureMissingRx($config[$rxName]);
+			}
+			foreach (array('ORP_RepeaterLogic_Port' . $portNum, 'ORP_SimplexLogic_Port' . $portNum) as $logicName) {
+				if (isset($config[$logicName]) && is_array($config[$logicName])) {
+					$config[$logicName] = $this->stripInbandOpen($config[$logicName]);
+				}
+			}
+		}
+		return $config;
+	}
+
+	private function forceCaptureMissingRx($section) {
+		$section = array_merge($section, $this->heldClosedSquelch());
+		$section['DTMF_DEC_TYPE'] = 'NONE';
+		$section['SEL5_DEC_TYPE'] = 'NONE';
+		$section['1750_MUTING'] = '0';
+		$section['IB_AFSK_ENABLE'] = '0';
+		$section['OB_AFSK_ENABLE'] = '0';
+		unset($section['DTMF_SERIAL']);
+		return $this->stripInbandOpen($section);
+	}
+
+	private function portCaptureMissing($curPort) {
+		if (!isset($this->portsArray[$curPort]['rxAudioDev'])) {
+			return true;
+		}
+		list($audioDevice,) = $this->audioDeviceParts($this->portsArray[$curPort]['rxAudioDev']);
+		return !AudioMap::hasEndpoint($audioDevice, 'capture');
+	}
+
+	// Keys that let a tone, digit, or selective call open the repeater or
+	// run a command. OPEN_ON_SQL stays: it follows the squelch, which is
+	// held closed when capture is missing. Absence is off in 26.05.2.
+	private function stripInbandOpen($section) {
+		foreach (array(
+			'OPEN_ON_1750',
+			'OPEN_ON_SEL5',
+			'OPEN_ON_CTCSS',
+			'OPEN_ON_DTMF',
+			'CLOSE_ON_SEL5',
+			'SEL5_MACRO_RANGE',
+			'CTCSS_TO_TG',
+			'CTCSS_TO_TG_DELAY',
+			'DTMF_CTRL_PTY',
+			'CTCSS_FQ',
+			'CTCSS_OPEN_THRESH',
+			'CTCSS_CLOSE_THRESH',
+		) as $key) {
+			unset($section[$key]);
+		}
+		return $section;
+	}
+
+	private function udpStandIn($which, $portNum) {
+		$base = $which === 'TX' ? AudioMap::TX_UDP_BASE : AudioMap::RX_UDP_BASE;
+		return AudioMap::bindStandIn($base, $portNum, $this->udpUsed);
+	}
+
+	private function noteAudio($direction, $device, $fallback) {
+		$this->audioDegraded[] = array(
+			'direction' => $direction,
+			'device' => (string) $device,
+			'fallback' => (string) $fallback,
+		);
+	}
+
+	public function audioDegradedRows() {
+		return $this->audioDegraded;
+	}
+
 	public function build_tx($curPort) {
-		$audio_dev = explode("|", $this->portsArray[$curPort]['txAudioDev']);
+		list($audioDevice, $audioChannel) = $this->audioDeviceParts($this->portsArray[$curPort]['txAudioDev']);
+		$playbackMissing = !AudioMap::hasEndpoint($audioDevice, 'playback');
+		if ($playbackMissing) {
+			$fallback = $this->udpStandIn('TX', $curPort);
+			$this->noteAudio('TX', $audioDevice, $fallback);
+			$audioDevice = $fallback;
+		}
 	
-		$tx_array['TX_Port'.$curPort] = [
+		$pin = isset($this->portsArray[$curPort]['txGPIO']) ? $this->portsArray[$curPort]['txGPIO'] : '';
+		$active = isset($this->portsArray[$curPort]['txGPIO_active']) ? $this->portsArray[$curPort]['txGPIO_active'] : 'high';
+		$resolved = GpioMap::resolvePublish($pin, $active);
+		// A missing MCP23017 leaves PTT as NONE for this run. It is not
+		// moved to another pin, and it is not SERIAL. A missing playback
+		// device is also NONE: the UDP stand-in must not key the transmitter.
+		$ptt = array('PTT_TYPE' => 'NONE');
+		if (!$playbackMissing && $resolved['kind'] === 'gpiod') {
+			$ptt = array(
+				'PTT_TYPE' => 'GPIOD',
+				'PTT_GPIOD_CHIP' => $resolved['chip'],
+				'PTT_GPIOD_LINE' => $resolved['line'],
+			);
+		}
+		$tx_array['TX_Port'.$curPort] = array_merge(array(
 			'TYPE' => 'Local',
-			'AUDIO_DEV' => $audio_dev[0],
-			'AUDIO_CHANNEL' => $audio_dev[1],
-			'PTT_TYPE' => 'GPIO',
-			'PTT_PORT' => 'GPIO',
-			'PTT_PIN' => 'gpio'.$this->portsArray[$curPort]['txGPIO'],
+			'AUDIO_DEV' => $audioDevice,
+			'AUDIO_CHANNEL' => $audioChannel,
+		), $ptt, array(
 			'PTT_HANGTIME' => ($this->settingsArray['txTailValueSec'] * 1000),
 			'TIMEOUT' => '300',
 			'TX_DELAY' => '50',
-		];
+		));
 	
 		if ($this->settingsArray['txTone']) {
 			$tx_array['TX_Port'.$curPort] += [
 				'CTCSS_FQ' => $this->settingsArray['txTone'],
-				'CTCSS_LEVEL' => $this->settingsArray['txCtcssLevel'] ?: '9',
+				'CTCSS_LEVEL' => self::ctcssLevelDbfs(isset($this->settingsArray['txCtcssLevel']) ? $this->settingsArray['txCtcssLevel'] : ''),
 			];
 		}
 	
@@ -198,7 +565,7 @@ class SVXLink {
 			'PREEMPHASIS' => '0',
 			'DTMF_TONE_LENGTH' => '100',
 			'DTMF_TONE_SPACING' => '50',
-			'DTMF_TONE_PWR' => '-18',
+			'DTMF_DIGIT_PWR' => '-15',
 		];
 	
 		return $tx_array;
@@ -211,6 +578,7 @@ class SVXLink {
 	###############################################
 
 	public function build_logic_repeater($logicName,$curPort) {
+		$this->identificationGate = true;
 		$this->logics[] = $logicName; // Add this logic to list for Globals Section
 
 		$logic_array[$logicName] = [
@@ -221,49 +589,14 @@ class SVXLink {
 
 		$logic_array[$logicName] += $this->build_module_list();
 
+		$this->identificationGate = true;
 		$logic_array[$logicName] += [
-			'CALLSIGN' => $this->settingsArray['callSign']
+			'CALLSIGN' => trim((string)(isset($this->settingsArray['callSign']) ? $this->settingsArray['callSign'] : ''))
 		];
-
-		# Short ID
-		if ($this->settingsArray['ID_Short_Mode'] == 'disabled') {
-			$logic_array[$logicName] += [
-				'#SHORT_IDENT_INTERVAL' => '0'
-			];
-		} else {
-			$logic_array[$logicName] += [
-				'SHORT_IDENT_INTERVAL' => $this->settingsArray['ID_Short_IntervalMin']
-			];			
-		}
-
-		# Identify Only After TX
-		# When enabled (and short ID is active), the node only identifies if there has
-		# been a recent transmission, rather than every time SHORT_IDENT_INTERVAL
-		# expires. 0 = off, 1 = on. Does not affect LONG_IDENT_INTERVAL.
-		if (($this->settingsArray['ID_Short_IdentOnlyAfterTX'] ?? 'False') == 'True' && $this->settingsArray['ID_Short_Mode'] != 'disabled') {
-			$logic_array[$logicName] += [
-				'IDENT_ONLY_AFTER_TX' => '1'
-			];
-		} else {
-			$logic_array[$logicName] += [
-				'IDENT_ONLY_AFTER_TX' => '0'
-			];
-		}
-
-		#Long ID
-		if ($this->settingsArray['ID_Long_Mode'] == 'disabled') {
-			$logic_array[$logicName] += [
-				'#LONG_IDENT_INTERVAL' => '0'
-			];
-		} else {
-			$logic_array[$logicName] += [
-				'LONG_IDENT_INTERVAL' => $this->settingsArray['ID_Long_IntervalMin']
-			];			
-		}
-
+		$logic_array[$logicName] += $this->identificationIntervalKeys();
 
 		$logic_array[$logicName] += [
-			'EVENT_HANDLER' => '/usr/share/svxlink/events.tcl',
+			'EVENT_HANDLER' => self::eventHandlerPath(),
 			'DEFAULT_LANG' => 'en_US',
 			'RGR_SOUND_DELAY' => '1',
 			'MACROS' => 'Macros',
@@ -292,7 +625,9 @@ class SVXLink {
 				'ONLINE_CMD' => $this->settingsArray['repeaterDTMF_disable_pin'],
 			];
 		}
-	
+		if ($this->portCaptureMissing($curPort)) {
+			$logic_array[$logicName] = $this->stripInbandOpen($logic_array[$logicName]);
+		}
 	
 		return $logic_array;
 	}
@@ -304,6 +639,7 @@ class SVXLink {
 	###############################################
 
 	public function build_logic_simplex($logicName,$curPort,$modules=false) {
+		$this->identificationGate = true;
 		$this->logics[] = $logicName; // Add this logic to list for Globals Section
 
 		$logic_array[$logicName] = [
@@ -316,48 +652,14 @@ class SVXLink {
 			$logic_array[$logicName] += $this->build_module_list();
 		}
 
+		$this->identificationGate = true;
 		$logic_array[$logicName] += [
-			'CALLSIGN' => $this->settingsArray['callSign']
+			'CALLSIGN' => trim((string)(isset($this->settingsArray['callSign']) ? $this->settingsArray['callSign'] : ''))
 		];
-
-		# Short ID
-		if ($this->settingsArray['ID_Short_Mode'] == 'disabled') {
-			$logic_array[$logicName] += [
-				'#SHORT_IDENT_INTERVAL' => '0'
-			];
-		} else {
-			$logic_array[$logicName] += [
-				'SHORT_IDENT_INTERVAL' => $this->settingsArray['ID_Short_IntervalMin']
-			];			
-		}
-
-		# Identify Only After TX
-		# When enabled (and short ID is active), the node only identifies if there has
-		# been a recent transmission, rather than every time SHORT_IDENT_INTERVAL
-		# expires. 0 = off, 1 = on. Does not affect LONG_IDENT_INTERVAL.
-		if (($this->settingsArray['ID_Short_IdentOnlyAfterTX'] ?? 'False') == 'True' && $this->settingsArray['ID_Short_Mode'] != 'disabled') {
-			$logic_array[$logicName] += [
-				'IDENT_ONLY_AFTER_TX' => '1'
-			];
-		} else {
-			$logic_array[$logicName] += [
-				'IDENT_ONLY_AFTER_TX' => '0'
-			];
-		}
-
-		#Long ID
-		if ($this->settingsArray['ID_Long_Mode'] == 'disabled') {
-			$logic_array[$logicName] += [
-				'#LONG_IDENT_INTERVAL' => '0'
-			];
-		} else {
-			$logic_array[$logicName] += [
-				'LONG_IDENT_INTERVAL' => $this->settingsArray['ID_Long_IntervalMin']
-			];			
-		}
+		$logic_array[$logicName] += $this->identificationIntervalKeys();
 
 		$logic_array[$logicName] += [
-			'EVENT_HANDLER' => '/usr/share/svxlink/events.tcl',
+			'EVENT_HANDLER' => self::eventHandlerPath(),
 			'DEFAULT_LANG' => 'en_US',
 			'RGR_SOUND_DELAY' => '1',
 			'MACROS' => 'Macros',
@@ -379,6 +681,9 @@ class SVXLink {
 			$logic_array[$logicName] += [
 				'TX_CTCSS' => 'ALWAYS',
 			];
+		}
+		if ($this->portCaptureMissing($curPort)) {
+			$logic_array[$logicName] = $this->stripInbandOpen($logic_array[$logicName]);
 		}
 
 		/*
@@ -420,10 +725,55 @@ class SVXLink {
 		$section_count = 0;
 		foreach($input_array as $ini_section => $ini_section_array) {
 			$section_count++;
+			if (!is_string($ini_section) || preg_match('/[\r\n\[\]=]/', $ini_section)) {
+				$this->moduleConflict = 'module section name is not a single token';
+				$this->publishFailed = true;
+				return false;
+			}
 			if ($section_count > 1) { $ini_return .= $section_separator . "\n\n";}
 		    $ini_return .= "[" . $ini_section . "]\n";
+			$moduleSection = strncmp($ini_section, 'Module', 6) === 0;
 			foreach($ini_section_array as $key => $value) {
-				$ini_return .= $key . "=" . $value . "\n";
+				$key = (string)$key;
+				if (preg_match('/[\r\n\[\]=]/', $key)) {
+					$this->moduleConflict = 'module option name is not a single token';
+					$this->publishFailed = true;
+					return false;
+				}
+				if (is_array($value) || is_object($value)) {
+					$this->moduleConflict = 'module option value is not a single line';
+					$this->publishFailed = true;
+					return false;
+				}
+				$value = (string)$value;
+				if (preg_match('/[\r\n]/', $value)) {
+					$this->moduleConflict = 'module option value contains a line break';
+					$this->publishFailed = true;
+					return false;
+				}
+				if ($moduleSection && ($key === 'NAME' || $key === 'PLUGIN_NAME') && preg_match('/^[A-Za-z0-9_]+$/', $value) !== 1) {
+					$this->moduleConflict = 'module '.$key.' is not a plain token';
+					$this->publishFailed = true;
+					return false;
+				}
+				if ($moduleSection && $key === 'PLUGIN_NAME' && !self::modulePluginSo($value)) {
+					$this->moduleConflict = 'module PLUGIN_NAME does not name a module library';
+					$this->publishFailed = true;
+					return false;
+				}
+				$dataKeys = array('DESCRIPTION', 'LOCATION', 'PASSWORD', 'PROXY_PASSWORD', 'SERVERS', 'SYSOPNAME', 'CALLSIGN', 'PROXY_SERVER');
+				if ($moduleSection && !in_array($key, $dataKeys, true) && preg_match('/[\[\]$;\\\\"{}\x60]/', $value)) {
+					$this->moduleConflict = 'module option value is not safe for Tcl';
+					$this->publishFailed = true;
+					return false;
+				}
+				$line = $key . "=" . $value;
+				if (strlen($line) > 4096) {
+					$this->moduleConflict = 'module option line is longer than 4096 bytes';
+					$this->publishFailed = true;
+					return false;
+				}
+				$ini_return .= $line . "\n";
 			}
 		    $ini_return .= "\n";
 		}
@@ -437,97 +787,299 @@ class SVXLink {
 	# Write Config File
 	###############################################
 
-	public function configDestination($filename) {
-		$guard = BenchGuard::detect();
-		if ($guard->isBench()) {
-			if (basename($filename) !== $filename) {
-				return null;
-			}
-			$dir = $guard->previewDir();
-			if (!BenchGuard::previewAllowed($dir) || is_link($dir)) {
-				return null;
-			}
-			return rtrim($dir, '/') . '/' . $filename;
+	private function fixturePath($path) {
+		if (!PathGuard::testFixture()) {
+			return $path;
 		}
+		$root = getenv('ORP_ROOT');
+		if (!is_string($root) || $root === '' || $root === '/' || $root[0] !== '/') {
+			return $path;
+		}
+		if (strpos($root, "\0") !== false || strpos($root, '..') !== false) {
+			return $path;
+		}
+		return rtrim($root, '/') . $path;
+	}
+
+	public function configDestination($filename) {
+		if (!is_string($filename) || $filename === '' || basename($filename) !== $filename) {
+			return null;
+		}
+		// www-data cannot write root-owned /etc/svxlink. The rebuild lands in
+		// the staged directory and orp_helper config publish installs it.
+		if (!PathGuard::testFixture()
+			&& preg_match('/^(svxlink\.conf|gpio\.conf|Logic\.tcl|Module[A-Za-z0-9_]+\.conf|ORP_(Repeater|Simplex)Logic_Port[0-9]+\.tcl)$/', $filename) === 1) {
+			return '/var/lib/openrepeater/staged/' . $filename;
+		}
+		$prefix = self::svxlinkPrefix();
 		if ($filename === 'svxlink.conf' || $filename === 'gpio.conf') {
-			return '/etc/svxlink/' . $filename;
+			return $this->fixturePath('/etc/svxlink/' . $filename);
 		}
 		if ($filename === 'Logic.tcl') {
-			return '/usr/share/svxlink/events.d/local/' . $filename;
+			return $this->fixturePath($prefix . '/share/svxlink/events.d/local/' . $filename);
 		}
-		if (strpos($filename, 'Module') === 0) {
-			return '/etc/svxlink/svxlink.d/' . $filename;
+		if (strpos($filename, 'Module') === 0 && preg_match('/^Module[A-Za-z0-9_]+\.conf$/', $filename) === 1) {
+			return $this->fixturePath('/etc/svxlink/svxlink.d/' . $filename);
 		}
-		if (strpos($filename, 'ORP_') === 0) {
-			return '/usr/share/svxlink/events.d/' . $filename;
+		if (preg_match('/^ORP_(Repeater|Simplex)Logic_Port[0-9]+\.tcl$/', $filename) === 1) {
+			return $this->fixturePath($prefix . '/share/svxlink/events.d/' . $filename);
+		}
+		if (PathGuard::testFixture() && preg_match('/^[A-Za-z0-9_.-]+\.(conf|tcl)$/', $filename) === 1) {
+			return $this->fixturePath('/etc/svxlink/' . $filename);
 		}
 		return null;
 	}
 
-	public function disarmBenchPreview($filename, $data) {
-		$note = "# BENCH PREVIEW: not installed. Transmitter lines and sysfs GPIO are commented.\n"
-			. "# Do not copy this file to /etc/svxlink, /etc/openrepeater/svxlink, or /usr/local/share/svxlink.\n";
-		if ($filename !== 'svxlink.conf' && $filename !== 'gpio.conf') {
-			return "# BENCH PREVIEW: not published into the SvxLink tree.\n" . $data;
+	public function publishFailed() {
+		return $this->publishFailed;
+	}
+
+	public function markPublishFailed() {
+		$this->publishFailed = true;
+	}
+
+	public function moduleConflict() {
+		return $this->moduleConflict;
+	}
+
+	public static function eventHandlerPath() {
+		return self::svxlinkPrefix() . '/share/svxlink/events.tcl';
+	}
+
+	public static function ctcssLevelDbfs($stored) {
+		$raw = trim((string)$stored);
+		if ($raw === '' || !is_numeric($raw)) {
+			return '-24';
 		}
-		$lines = preg_split("/\r\n|\n|\r/", $data);
-		$out = array();
-		foreach ($lines as $line) {
-			if (preg_match('/^\s*(PTT_|GPIO_SQL_PIN|GPIO_PATH|SQL_GPIOD_|PTT_GPIOD_)/', $line)) {
-				$out[] = '# BENCH DISARMED: ' . $line;
-				continue;
-			}
-			if (preg_match('/^\s*SQL_DET\s*=\s*GPIOD?\b/', $line)) {
-				$out[] = '# BENCH DISARMED: ' . $line;
-				continue;
-			}
-			if (preg_match('/^\s*(GPIO_(?:IN|OUT)_(?:HIGH|LOW))\s*=.*[0-9]/', $line, $match)) {
-				$out[] = '# BENCH DISARMED: ' . $line;
-				$out[] = $match[1] . '=""';
-				continue;
-			}
-			$out[] = $line;
+		$level = (float)$raw;
+		if (!is_finite($level)) {
+			return '-24';
 		}
-		return $note . implode("\n", $out) . "\n";
+		// 19.09 stored percent of full scale. Map it to dBFS and never publish
+		// hotter than that stored level or than the -24 default.
+		if ($level > 0 && $level <= 100) {
+			// floor(): never round toward hotter. No -40 floor here: a tiny
+			// legacy percent stays as quiet as it was.
+			return (string)(int)min(-24.0, floor(20 * log10($level / 100)));
+		} elseif ($level >= 0) {
+			return '-24';
+		}
+		// -6 dBFS is full deviation in the 26.05 calibration. Cap the tone.
+		if ($level > -20) {
+			$level = -20.0;
+		}
+		// No floor: clamping a quieter stored level up would make it hotter.
+		// Round toward quieter only.
+		$level = floor($level * 10) / 10;
+		if ((int)$level == $level) {
+			return (string)(int)$level;
+		}
+		return rtrim(rtrim(sprintf('%.1f', $level), '0'), '.');
+	}
+
+	// Multiply a configured minute count by 60. This is arithmetic on the
+	// integer written into SHORT_IDENT_INTERVAL. SvxLink 26.05 Logic.tcl
+	// decides when to call send_short_ident on a minute tick, with a 120
+	// second minimum between short identifications. This method does not
+	// run that event handler and is not timing evidence.
+	public static function activeCommunicationIdGaps($intervalMinutes, $communicationSeconds) {
+		$step = (int)$intervalMinutes * 60;
+		if ($step < 60 || $communicationSeconds < 1) {
+			return array();
+		}
+		$gaps = array();
+		$elapsed = 0;
+		while ($elapsed + $step <= $communicationSeconds) {
+			$gaps[] = $step;
+			$elapsed += $step;
+		}
+		return $gaps;
+	}
+
+	public function identificationProblems() {
+		$settings = $this->settingsArray;
+		$problems = array();
+		$call = trim((string)(isset($settings['callSign']) ? $settings['callSign'] : ''));
+		if ($call === '') {
+			$problems[] = 'Station call sign is empty. 47 CFR 97.119(a) requires the assigned station call sign. No call sign was substituted.';
+		}
+		$shortMode = isset($settings['ID_Short_Mode']) ? (string)$settings['ID_Short_Mode'] : '';
+		$longMode = isset($settings['ID_Long_Mode']) ? (string)$settings['ID_Long_Mode'] : '';
+		$shortOn = $this->identModeEmits($shortMode);
+		$longOn = $this->identModeEmits($longMode);
+		if (!$shortOn && !$longOn) {
+			$problems[] = 'Short and long identification are both disabled, so no station identification procedure is configured.';
+		}
+		$shortCovers = $shortOn && $this->intervalWithinTenMinutes(isset($settings['ID_Short_IntervalMin']) ? $settings['ID_Short_IntervalMin'] : '');
+		$longCovers = $longOn && $this->intervalWithinTenMinutes(isset($settings['ID_Long_IntervalMin']) ? $settings['ID_Long_IntervalMin'] : '');
+		if ($shortOn && !$shortCovers) {
+			$problems[] = 'The short identification interval is not a whole number of minutes from 1 through 10. SvxLink 26.05 will load a longer SHORT_IDENT_INTERVAL. This publish rule refuses it because 47 CFR 97.119(a) requires identification at least every 10 minutes during a communication. The stored interval was not changed.';
+		}
+		if (!$shortCovers && $longOn && !$longCovers) {
+			$problems[] = 'The only enabled identification interval is longer than 10 minutes. SvxLink 26.05 will load that LONG_IDENT_INTERVAL. This publish rule refuses it because 47 CFR 97.119(a) requires identification at least every 10 minutes during a communication. The stored interval was not changed.';
+		}
+		if ($this->repeaterPathUsesMorse() && !$this->morseSpeedAllowed()) {
+			$problems[] = 'Automatic Morse identification is faster than 20 words per minute. 47 CFR 97.119(b)(1) limits an automatic CW identification device to 20 WPM. The stored speed was not changed.';
+		}
+		if ($this->customIdentNeedsCallsignProof()) {
+			$problems[] = 'A custom identification clip is selected and automatic Morse backup is faster than 20 WPM, so the assigned call sign is not known to be in the identification. 47 CFR 97.119(a) and (b)(1). The stored clip and speed were not changed.';
+		}
+		return $problems;
+	}
+
+	public function coveringIdentificationIntervalMinutes() {
+		$settings = $this->settingsArray;
+		$shortMode = isset($settings['ID_Short_Mode']) ? (string)$settings['ID_Short_Mode'] : '';
+		$longMode = isset($settings['ID_Long_Mode']) ? (string)$settings['ID_Long_Mode'] : '';
+		if ($this->identModeEmits($shortMode) && $this->intervalWithinTenMinutes(isset($settings['ID_Short_IntervalMin']) ? $settings['ID_Short_IntervalMin'] : '')) {
+			return (int)$settings['ID_Short_IntervalMin'];
+		}
+		if ($this->identModeEmits($longMode) && $this->intervalWithinTenMinutes(isset($settings['ID_Long_IntervalMin']) ? $settings['ID_Long_IntervalMin'] : '')) {
+			return (int)$settings['ID_Long_IntervalMin'];
+		}
+		return null;
+	}
+
+	private function identificationIntervalKeys() {
+		$settings = $this->settingsArray;
+		$shortMode = isset($settings['ID_Short_Mode']) ? (string)$settings['ID_Short_Mode'] : '';
+		$longMode = isset($settings['ID_Long_Mode']) ? (string)$settings['ID_Long_Mode'] : '';
+		$afterTx = (isset($settings['ID_Short_IdentOnlyAfterTX']) && $settings['ID_Short_IdentOnlyAfterTX'] === 'True') ? '1' : '0';
+		$keys = array(
+			'SHORT_IDENT_INTERVAL' => '0',
+			'LONG_IDENT_INTERVAL' => '0',
+			'IDENT_ONLY_AFTER_TX' => $afterTx
+		);
+		if ($this->identModeEmits($shortMode) && $this->intervalWithinTenMinutes(isset($settings['ID_Short_IntervalMin']) ? $settings['ID_Short_IntervalMin'] : '')) {
+			$keys['SHORT_IDENT_INTERVAL'] = (string)(int)$settings['ID_Short_IntervalMin'];
+		}
+		if ($this->identModeEmits($longMode) && preg_match('/^[1-9][0-9]*$/', (string)(isset($settings['ID_Long_IntervalMin']) ? $settings['ID_Long_IntervalMin'] : ''))) {
+			$keys['LONG_IDENT_INTERVAL'] = (string)(int)$settings['ID_Long_IntervalMin'];
+		}
+		return $keys;
+	}
+
+	private function identModeEmits($mode) {
+		return $mode === 'morse' || $mode === 'voice' || $mode === 'custom';
+	}
+
+	private function intervalWithinTenMinutes($value) {
+		$text = (string)$value;
+		if (!preg_match('/^[1-9][0-9]*$/', $text)) {
+			return false;
+		}
+		$minutes = (int)$text;
+		return $minutes >= 1 && $minutes <= 10;
+	}
+
+	private function morseSpeedAllowed() {
+		$wpm = (string)(isset($this->settingsArray['ID_Morse_WPM']) ? $this->settingsArray['ID_Morse_WPM'] : '');
+		if (!preg_match('/^[1-9][0-9]*$/', $wpm)) {
+			return false;
+		}
+		$speed = (int)$wpm;
+		return $speed >= 1 && $speed <= 20;
+	}
+
+	private function repeaterPathUsesMorse() {
+		$settings = $this->settingsArray;
+		foreach (array('ID_Short_Mode', 'ID_Long_Mode') as $key) {
+			$mode = isset($settings[$key]) ? (string)$settings[$key] : '';
+			if ($mode === 'morse') {
+				return true;
+			}
+			$appendKey = $key === 'ID_Short_Mode' ? 'ID_Short_AppendMorse' : 'ID_Long_AppendMorse';
+			if (($mode === 'voice' || $mode === 'custom') && (isset($settings[$appendKey]) ? $settings[$appendKey] : '') === 'True') {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private function customIdentNeedsCallsignProof() {
+		if ($this->morseSpeedAllowed()) {
+			return false;
+		}
+		$settings = $this->settingsArray;
+		foreach (array('ID_Short_Mode', 'ID_Long_Mode') as $key) {
+			if ((isset($settings[$key]) ? $settings[$key] : '') === 'custom') {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	public function customIdentificationAvailable($settingKey) {
+		$name = isset($this->settingsArray[$settingKey]) ? (string)$this->settingsArray[$settingKey] : '';
+		if ($name === '') {
+			return false;
+		}
+		$audio = new AudioFiles();
+		foreach ($audio->get_audio_files('identification') as $file) {
+			if ($file['fileName'] === $name) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	private function publishFailure() {
+		$this->publishFailed = true;
+		return false;
 	}
 
 	public function write_config($data, $filename, $format = 'text') {
-		
+		if ($this->publishFailed) {
+			return $this->publishFailure();
+		}
+		if ($this->identificationGate && count($this->identificationProblems()) > 0) {
+			return $this->publishFailure();
+		}
+		if ($data === false || $data === null) {
+			return $this->publishFailure();
+		}
 		if ($format == 'ini') {
 			$data = $this->build_ini($data); // Convert Array to INI format
-		}
-		$guard = BenchGuard::detect();
-		if ($guard->isBench()) {
-			$data = $this->disarmBenchPreview($filename, $data);
+			if ($data === false) {
+				return $this->publishFailure();
+			}
 		}
 		$file_output = $this->orpFileHeader . $data;
 		$full_file_path = $this->configDestination($filename);
-		if ($full_file_path === null) {
-			return;
+		if ($full_file_path === null || strpos($full_file_path, '..') !== false) {
+			return $this->publishFailure();
 		}
 		$filepath = dirname($full_file_path);
-		if ($guard->isBench()) {
-			if (!BenchGuard::previewAllowed($filepath) || is_link($filepath) || is_link($full_file_path)) {
-				return;
-			}
-			if (!is_dir($filepath)) {
-				$parent = dirname($filepath);
-				if (!is_dir($parent) || is_link($parent) || !BenchGuard::componentsAreReal($parent)) {
-					return;
-				}
-				mkdir($filepath, 0750);
-			}
-			BenchGuard::writeContained($full_file_path, $file_output);
-			return;
+		if (!$this->ensureRealDir($filepath) || is_link($full_file_path)) {
+			return $this->publishFailure();
 		}
-		if (is_link($filepath) || is_link($full_file_path)) {
-			return;
+		if (PathGuard::writeContained($full_file_path, $file_output) !== true) {
+			return $this->publishFailure();
 		}
-		if (!is_dir($filepath)) { mkdir($filepath, 0750, true); }
-		if (is_link($filepath) || is_link($full_file_path)) {
-			return;
+		return true;
+	}
+
+	private function ensureRealDir($dir) {
+		if (!is_string($dir) || $dir === '' || $dir[0] !== '/' || strpos($dir, '..') !== false) {
+			return false;
 		}
-		file_put_contents( $full_file_path, $file_output );
+		if (is_link($dir)) {
+			return false;
+		}
+		if (is_dir($dir)) {
+			return PathGuard::componentsAreReal($dir);
+		}
+		$parent = dirname($dir);
+		if ($parent === $dir || !$this->ensureRealDir($parent)) {
+			return false;
+		}
+		if (is_link($dir)) {
+			return false;
+		}
+		if (!is_dir($dir) && !mkdir($dir, 0750) && !is_dir($dir)) {
+			return false;
+		}
+		return is_dir($dir) && !is_link($dir);
 	}
 
 
@@ -542,7 +1094,7 @@ class SVXLink {
 			return;
 		}
 		$dir = dirname($sample);
-		if (!is_dir($dir) || is_link($dir) || !BenchGuard::componentsAreReal($dir)) {
+		if (!is_dir($dir) || is_link($dir) || !PathGuard::componentsAreReal($dir)) {
 			return;
 		}
 		$files = glob($dir . '/ORP_*');

@@ -2,6 +2,12 @@
 <html lang="en">
 <head>
 	<meta charset="utf-8">
+	<?php
+	if (session_status() === PHP_SESSION_ACTIVE) {
+		require_once(__DIR__ . '/../../includes/classes/RequestGuard.php');
+		echo '<meta name="csrf-token" content="' . htmlspecialchars(RequestGuard::ensureToken(), ENT_QUOTES, 'UTF-8') . '">' . "\n";
+	}
+	?>
 	<title>OpenRepeater<?php if ($pageTitle) { echo " | ".$pageTitle; } ?></title>
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 
@@ -89,4 +95,16 @@
 
 			<div id="content" class="span10">
 			<!-- content starts -->
+			<?php
+			require_once __DIR__ . '/../../includes/classes/GpioMap.php';
+			require_once __DIR__ . '/../../includes/classes/AudioMap.php';
+			if (isset($_GET['gpio_degraded'])) {
+				echo '<div class="alert alert-error">Built in degraded mode. Pi-Repeater board (MCP23017) not found. Reattach the board and rebuild.</div>';
+			}
+			if (isset($_GET['audio_degraded'])) {
+				echo '<div class="alert alert-error">Built in audio-degraded mode. A configured capture or playback device was not found. Attach the sound card and rebuild.</div>';
+			}
+			echo GpioMap::degradedBannerHtml();
+			echo AudioMap::degradedBannerHtml();
+			?>
 			<?php } ?>

@@ -1,7 +1,7 @@
-# OpenRepeater — Text-to-Speech (Flite, Pic02wave, eSpeak)
+# OpenRepeater — Text-to-Speech (Flite, pico2wave, eSpeak)
 
 **AlertMode** and **NetMode** now generate their voice prompts through a shared
-TTS helper that supports **Flite** (default, recommended), **Pic02wave** (optional),
+TTS helper that supports **Flite** (default, recommended), **pico2wave** (optional),
 and **eSpeak** (automatic fallback). A new **Text-to-Speech** section in **General
 Settings** lets you pick the engine and voice, adjust volume, and instantly preview
 with a **Test Voice** button.
@@ -10,7 +10,7 @@ with a **Test Voice** button.
 
 | File | Change |
 |------|--------|
-| `includes/classes/TTS.php` | **Rewritten.** Shared synthesis helper (Flite + Pic02wave + espeak fallback + sox normalization). Autoloaded in the web UI and reachable from the modules' `cli_rebuild.php`. |
+| `includes/classes/TTS.php` | **Rewritten.** Shared synthesis helper (Flite + pico2wave + espeak fallback + sox normalization). Autoloaded in the web UI and reachable from the modules' `cli_rebuild.php`. |
 | `functions/tts_preview.php` | Updated parameter mapping for new engines. |
 | `settings.php` | Updated the Text-to-Speech settings section. |
 | `includes/js/page-settings.js` | (No changes needed; Test Voice handler still works). |
@@ -22,7 +22,7 @@ automatically the first time you open General Settings or rebuild.
 
 ## One-time host setup
 
-Flite is **included by default** on most Debian/Raspberry Pi systems. Pic02wave
+Flite is **included by default** on most Debian/Raspberry Pi systems. pico2wave
 and eSpeak are optional but recommended as fallbacks. Install on the repeater host:
 
 ### 1. Install Flite (likely already present)
@@ -39,16 +39,18 @@ Verify:
 flite -v slt -t "hello repeater"    # should generate a WAV file
 ```
 
-### 2. (Optional) Install Pic02wave for additional options
+### 2. (Optional) Install pico2wave for additional options
+
+`pico2wave` comes from `libttspico-utils` in Debian non-free.
 
 ```bash
-sudo apt install -y pic2wave
+sudo apt install -y libttspico-utils
 ```
 
 Verify:
 
 ```bash
-echo "hello repeater" | pic02wave > /tmp/test.wav && file /tmp/test.wav
+pico2wave -l en-US -w /tmp/test.wav "hello repeater" && file /tmp/test.wav
 ```
 
 ### 3. (Recommended) Install eSpeak as a fallback
@@ -68,8 +70,8 @@ All three tools should already be available on most Debian Buster+ systems.
 ## Using it
 
 1. Open **General Settings → Text-to-Speech**.
-2. The **Status** line shows which engines were detected (Flite, Pic02wave, eSpeak, sox).
-3. Pick an **Engine**: Flite (recommended), Pic02wave, or eSpeak.
+2. The **Status** line shows which engines were detected (Flite, pico2wave, eSpeak, sox).
+3. Pick an **Engine**: Flite (recommended), pico2wave, or eSpeak.
 4. For **Flite**, choose a voice:
    - **SLT** (female, recommended for announcements)
    - **AWB** (male)
@@ -84,7 +86,7 @@ All three tools should already be available on most Debian Buster+ systems.
 
 - **Flite voices**: SLT produces the clearest speech for repeater announcements.
 - **Volume Gain**: if synthesis output sits quieter than your courtesy tones, add `+3` to `+6` dB.
-- **Pic02wave**: primarily for experimentation; eSpeak fallback is more reliable.
+- **pico2wave**: primarily for experimentation; eSpeak fallback is more reliable.
 - **eSpeak**: used automatically as a fallback if the primary engine isn't available or fails.
 
 ## Fallback behaviour

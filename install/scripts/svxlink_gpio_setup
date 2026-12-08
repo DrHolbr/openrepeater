@@ -1,0 +1,268 @@
+#!/bin/bash
+# Export or unexport the pins named in gpio.conf.
+# A stored BCM number is soc_base+n. A stored 496-511 number is the
+# MCP23017 offset from that chip's live base. This script does not source
+# gpio.conf and does not treat the firmware expander as an MCP23017.
+set -euo pipefail
+umask 022
+
+action=${1:-}
+sysfs=${ORP_GPIO_SYSFS:-/sys/class/gpio}
+conf=${ORP_GPIO_CONF:-/etc/svxlink/gpio.conf}
+
+if [ "$action" != up ] && [ "$action" != down ]; then
+	echo "refused: gpio setup action must be up or down" >&2
+	exit 1
+fi
+if [ -L "$sysfs" ] || [ ! -d "$sysfs" ]; then
+	echo "refused: gpio sysfs path is not a directory" >&2
+	exit 1
+fi
+if [ -L "$conf" ] || [ ! -f "$conf" ]; then
+	echo "refused: gpio.conf is not a regular file" >&2
+	exit 1
+fi
+
+soc_base=
+soc_ngpio=
+mcp_base=
+mcp_ngpio=
+firmware_bases=()
+firmware_ngpios=()
+
+# /sys/class/gpio/gpiochipN are kernel symlinks into /sys/devices. sudo strips
+# ORP_GPIO_SYSFS, so $sysfs is the root-owned kernel class dir; follow them.
+for dir in "$sysfs"/gpiochip*; do
+	[ -d "$dir" ] || continue
+	label=$(tr -d '\n' < "$dir/label" 2>/dev/null || true)
+	base=$(tr -d '\n' < "$dir/base" 2>/dev/null || true)
+	ngpio=$(tr -d '\n' < "$dir/ngpio" 2>/dev/null || true)
+	[[ "$base" =~ ^[0-9]+$ ]] || continue
+	[[ "$ngpio" =~ ^[0-9]+$ ]] || ngpio=0
+	if printf '%s' "$label" | grep -E -q -i 'bcm2835|bcm2711|bcm2712|pinctrl-bcm|pinctrl-rp1'; then
+		soc_base=$base
+		soc_ngpio=$ngpio
+	elif printf '%s' "$label" | grep -E -q -i 'mcp23017'; then
+		mcp_base=$base
+		mcp_ngpio=$ngpio
+	else
+		firmware_bases+=("$base")
+		firmware_ngpios+=("$ngpio")
+	fi
+done
+
+in_span() {
+	local n=$1 base=$2 ngpio=$3
+	[ -n "$base" ] && [ "$ngpio" -gt 0 ] || return 1
+	[ "$n" -ge "$base" ] && [ "$n" -lt $((base + ngpio)) ]
+}
+
+in_firmware() {
+	local n=$1 i
+	[ "${#firmware_bases[@]}" -gt 0 ] || return 1
+	for i in "${!firmware_bases[@]}"; do
+		if in_span "$n" "${firmware_bases[$i]}" "${firmware_ngpios[$i]}"; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+map_pin() {
+	local raw=$1 n
+	raw=${raw#gpio}
+	if [[ ! "$raw" =~ ^[0-9]+$ ]]; then
+		echo "refused: ${1} is not a GPIO id" >&2
+		return 1
+	fi
+	if [ "${#raw}" -gt 6 ]; then
+		echo "refused: ${1} is not a GPIO id" >&2
+		return 1
+	fi
+	n=$((10#$raw))
+	# BCM 0-27 on the SoC gpiochip, including the same lines already written
+	# as sysfs ids. Firmware gpiochip1 and the rest of a 54-line SoC are not
+	# header pins.
+	if [ "$n" -le 27 ]; then
+		if [ -z "$soc_base" ]; then
+			echo "refused: BCM ${n} has no pinctrl-bcm2835 chip" >&2
+			return 1
+		fi
+		printf '%s' $((soc_base + n))
+		return 0
+	fi
+	if [ -n "$soc_base" ] && [ "$n" -ge "$soc_base" ] && [ "$n" -le $((soc_base + 27)) ]; then
+		printf '%s' "$n"
+		return 0
+	fi
+	# The 16 MCP23017 lines: legacy 496-511, or that chip's live base+0..15.
+	if [ "$n" -ge 496 ] && [ "$n" -le 511 ]; then
+		if [ -z "$mcp_base" ]; then
+			# Missing expander is degraded, not a failed setup. The caller
+			# skips this pin and keeps the BCM pins.
+			echo "degraded: GPIO pin ${n} needs the MCP23017 expander, and that chip is not attached" >&2
+			return 2
+		fi
+		printf '%s' $((mcp_base + n - 496))
+		return 0
+	fi
+	if [ -n "$mcp_base" ] && [ "$n" -ge "$mcp_base" ] && [ "$n" -le $((mcp_base + 15)) ]; then
+		printf '%s' "$n"
+		return 0
+	fi
+	echo "refused: GPIO pin ${n} is not a BCM line or an MCP23017 line" >&2
+	return 1
+}
+
+conf_value() {
+	local key=$1 line
+	line=$(grep -E "^${key}=" "$conf" | head -n 1 || true)
+	line=${line#*=}
+	line=${line#\"}
+	line=${line%\"}
+	printf '%s' "$line"
+}
+
+degraded_pins=()
+saw_mcp=0
+
+note_mcp_token() {
+	local raw=$1 n
+	raw=${raw#gpio}
+	[[ "$raw" =~ ^[0-9]+$ ]] || return 0
+	[ "${#raw}" -le 6 ] || return 0
+	n=$((10#$raw))
+	if [ "$n" -ge 496 ] && [ "$n" -le 511 ]; then
+		saw_mcp=1
+	fi
+}
+
+degraded_state_path() {
+	if [ -n "${ORP_GPIO_DEGRADED:-}" ]; then
+		printf '%s' "$ORP_GPIO_DEGRADED"
+		return 0
+	fi
+	if [ -n "${ORP_ROOT:-}" ]; then
+		printf '%s' "${ORP_ROOT%/}/var/lib/openrepeater/gpio-degraded"
+		return 0
+	fi
+	printf '%s' /var/lib/openrepeater/gpio-degraded
+}
+
+finish_degraded_state() {
+	local dest dir token pin tmp
+	dest=$(degraded_state_path)
+	dir=$(dirname "$dest")
+	if [ -d "$dir" ] && [ ! -L "$dir" ]; then
+		find "$dir" -maxdepth 1 -type f -name '.gpio-degraded.*' -exec rm -f -- {} +
+	fi
+	if [ -L "$dest" ]; then
+		echo "refused: ${dest} is a symbolic link" >&2
+		return 1
+	fi
+	# No MCP pin was named. Leave a publish-written note alone.
+	if [ "$saw_mcp" -eq 0 ]; then
+		return 0
+	fi
+	# Every MCP pin exported. The board is present and this setup is complete.
+	if [ "${#degraded_pins[@]}" -eq 0 ]; then
+		rm -f -- "$dest"
+		return 0
+	fi
+	dir=$(dirname "$dest")
+	if [ -L "$dir" ] || [ ! -d "$dir" ]; then
+		echo "refused: degraded state directory is not a directory" >&2
+		return 1
+	fi
+	# A publish note that already names the functions stays.
+	if [ -f "$dest" ]; then
+		return 0
+	fi
+	tmp=$(mktemp "$dir/.gpio-degraded.XXXXXX")
+	for token in "${degraded_pins[@]}"; do
+		pin=${token#gpio}
+		printf 'GPIO %s\n' "$pin"
+	done > "$tmp"
+	mv -f -- "$tmp" "$dest"
+	chmod 644 "$dest"
+}
+
+apply_one() {
+	local token=$1 direction=$2 id real rc
+	[ -n "$token" ] || return 0
+	note_mcp_token "$token"
+	set +e
+	id=$(map_pin "$token")
+	rc=$?
+	set -e
+	if [ "$rc" -eq 2 ]; then
+		degraded_pins+=("$token")
+		return 0
+	fi
+	if [ "$rc" -ne 0 ]; then
+		return 1
+	fi
+	real=
+	# The chip entry may be a symlink. An exported /sys/class/gpio/gpioN is
+	# itself a kernel symlink into /sys/devices. Follow it only into the
+	# device tree, and only when that target is a directory with a writable
+	# direction file. A symlinked direction file is still refused.
+	if [ -L "$sysfs/gpio$id" ]; then
+		real=$(readlink -f -- "$sysfs/gpio$id" || true)
+		case "$real" in
+			/sys/devices/*) ;;
+			"$(readlink -f -- "$sysfs")"/devices/*) [ "$sysfs" != /sys/class/gpio ] || { echo "refused: gpio${id} export path is a symbolic link outside /sys/devices" >&2; return 1; } ;;
+			*) echo "refused: gpio${id} export path is a symbolic link outside /sys/devices" >&2; return 1 ;;
+		esac
+		if [ ! -d "$real" ] || [ -L "$real/direction" ] || [ ! -f "$real/direction" ] || [ ! -w "$real/direction" ]; then
+			echo "refused: gpio${id} export path has no writable direction file" >&2
+			return 1
+		fi
+	fi
+	if [ -L "$sysfs/gpio$id/direction" ]; then
+		echo "refused: gpio${id} direction is a symbolic link" >&2
+		return 1
+	fi
+	if [ "$action" = down ]; then
+		if [ -e "$sysfs/unexport" ]; then
+			printf '%s' "$id" > "$sysfs/unexport"
+		fi
+		return 0
+	fi
+	if [ -e "$sysfs/export" ]; then
+		printf '%s' "$id" > "$sysfs/export"
+	fi
+	# A test sysfs has no kernel to create the exported pin. Model the real
+	# layout: gpioN is a symlink into the devices tree, not a plain directory.
+	if [ ! -e "$sysfs/gpio$id" ] && [ ! -L "$sysfs/gpio$id" ] && [ "$sysfs" != /sys/class/gpio ]; then
+		mkdir -p "$sysfs/devices/gpio$id"
+		ln -s "devices/gpio$id" "$sysfs/gpio$id"
+	fi
+	if [ -d "$sysfs/gpio$id" ]; then
+		printf '%s' "$direction" > "$sysfs/gpio$id/direction"
+	fi
+}
+
+apply_list() {
+	local list=$1 direction=$2 token
+	set -f
+	for token in $list; do
+		if ! apply_one "$token" "$direction"; then
+			set +f
+			return 1
+		fi
+	done
+	set +f
+}
+
+apply_list "$(conf_value GPIO_IN_HIGH)" in || exit 1
+apply_list "$(conf_value GPIO_IN_LOW)" in || exit 1
+apply_list "$(conf_value GPIO_OUT_HIGH)" out || exit 1
+apply_list "$(conf_value GPIO_OUT_LOW)" out || exit 1
+
+if [ "$action" = up ]; then
+	finish_degraded_state || exit 1
+	echo up
+else
+	echo down
+fi

@@ -6,7 +6,6 @@ require_once(rtrim($_SERVER['DOCUMENT_ROOT'], '/') . '/includes/autoloadClasses.
 
 $Database = new Database();
 $settings = $Database->get_settings();
-$benchGuard = BenchGuard::detect();
 ?>
 
 
@@ -14,6 +13,12 @@ $benchGuard = BenchGuard::detect();
 <html lang="en">
 <head>
 	<meta charset="utf-8">
+	<?php
+	if (session_status() === PHP_SESSION_ACTIVE) {
+		require_once(__DIR__ . '/classes/RequestGuard.php');
+		echo '<meta name="csrf-token" content="' . htmlspecialchars(RequestGuard::ensureToken(), ENT_QUOTES, 'UTF-8') . '">' . "\n";
+	}
+	?>
 	<title>OpenRepeater<?php if (isset($pageTitle)) { echo " | ".$pageTitle; } ?></title>
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 
@@ -82,27 +87,51 @@ $benchGuard = BenchGuard::detect();
 	<!-- Server Notifications -->
 
 <?php
-	$scheme = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? 'https' : 'http';
-	$current_page_url = $scheme . '://' . $_SERVER['HTTP_HOST'] . $_SERVER['REQUEST_URI'];
+	$pageName = 'dashboard.php';
+	if (isset($_SERVER['SCRIPT_NAME']) && is_string($_SERVER['SCRIPT_NAME'])) {
+		$baseName = basename($_SERVER['SCRIPT_NAME']);
+		if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*\.php$/', $baseName)) {
+			$pageName = $baseName;
+		}
+	}
+	$current_page_url = '../' . $pageName;
 
 	/* CHECK FOR UPDATE FLAG AND NOTIFY USER IF SERVER NEEDS RESTARTED */
 	$updateFlage = $Database->get_update_flag();
 ?>
 
-<?php if (isset($_GET['bench_blocked'])) { ?>
-	<div class="alert alert-error">Bench mode did not rebuild or restart the repeater.</div>
+<?php if (isset($_GET['ident_clip']) && preg_match('/^[A-Za-z0-9._()-]+\.wav$/', $_GET['ident_clip'])) { ?>
+	<div class="alert alert-error">Identification clip <?php echo htmlspecialchars($_GET['ident_clip'], ENT_QUOTES, 'UTF-8'); ?> is missing from the identification library. The configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['module_id']) && preg_match('/^[0-9]{1,4}$/', $_GET['module_id'])) { ?>
+	<div class="alert alert-error">Module ID <?php echo htmlspecialchars($_GET['module_id'], ENT_QUOTES, 'UTF-8'); ?> is used by more than one module. The configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['module_missing']) && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,31}$/', $_GET['module_missing'])) { ?>
+	<div class="alert alert-error">module files for <?php echo htmlspecialchars($_GET['module_missing'], ENT_QUOTES, 'UTF-8'); ?> are missing; re-upload the module. The configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['publish_failed'])) { ?>
+	<div class="alert alert-error">The repeater configuration was not written. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['gpio_expander_missing'])) {
+	$gpioPin = (isset($_GET['gpio_pin']) && preg_match('/^[0-9]{1,4}$/', $_GET['gpio_pin'])) ? $_GET['gpio_pin'] : '?';
+	$gpioExpander = (isset($_GET['gpio_expander']) && $_GET['gpio_expander'] === 'MCP23017') ? 'MCP23017' : 'MCP23017';
+?>
+	<div class="alert alert-error">GPIO pin <?php echo htmlspecialchars($gpioPin, ENT_QUOTES, 'UTF-8'); ?> needs the <?php echo $gpioExpander; ?> expander, and that chip is not attached. svxlink was not restarted.</div>
+<?php } elseif (isset($_GET['gpio_setup_failed'])) { ?>
+	<div class="alert alert-error">GPIO setup was refused. svxlink was not restarted.</div>
+<?php } ?>
+<?php if (isset($_GET['gpio_degraded'])) { ?>
+	<div class="alert alert-error">Built in degraded mode. Pi-Repeater board (MCP23017) not found. Reattach the board and rebuild.</div>
+<?php } ?>
+<?php if (isset($_GET['audio_degraded'])) { ?>
+	<div class="alert alert-error">Built in audio-degraded mode. A configured capture or playback device was not found. Attach the sound card and rebuild.</div>
+<?php } ?>
+<?php echo GpioMap::degradedBannerHtml(); ?>
+<?php echo AudioMap::degradedBannerHtml(); ?>
+<?php if (isset($settings['orp_Mode']) && $settings['orp_Mode'] === 'advanced') { ?>
+	<div class="alert">Advanced mode writes svxlink.conf as entered. A missing Pi-Repeater board or a missing sound card does not get the degraded fallback.</div>
 <?php } ?>
 
 	<div class="server_bar_wrap"<?php if ($updateFlage == false) { echo ' style="display: none;"'; } ?>>
 	<div class="server_bar">
-		<?php if ($benchGuard->isBench()) { ?>
-		<span>Bench mode: configuration rebuild will not publish files or restart the radio.</span>
-		<?php } else { ?>
 		<span>Repeater Configuration Files Rebuild & Restart Required: </span>
-
-		<!-- Button triggered modal -->
 		<button class="rebuild_button" data-toggle="modal" data-target="#restartServer"><i class="icon-refresh icon-white"></i> Rebuild & Restart Repeater</button>
-		<?php } ?>
 	</div>
 	<div class="server_bar_spacer"></div>
 	</div>
@@ -123,11 +152,7 @@ $benchGuard = BenchGuard::detect();
 			<form action="functions/svxlink_update.php" method="post" style="margin:0;">
 				<input type="hidden" name="return_url" value="<?php echo $current_page_url; ?>">
 				<button type="button" class="btn btn-default" data-dismiss="modal">Cancel</button>
-				<?php if ($benchGuard->isBench()) { ?>
-				<button type="button" class="btn btn-success" disabled="disabled">Restart blocked on bench</button>
-				<?php } else { ?>
 				<button type="submit" class="btn btn-success"><i class="icon-refresh icon-white"></i> Restart</button>
-				<?php } ?>
 			</form>
 	      </div>
 	    </div><!-- /.modal-content -->

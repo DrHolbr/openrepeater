@@ -2,6 +2,10 @@
 // --------------------------------------------------------
 // SESSION CHECK TO SEE IF USER IS LOGGED IN.
 session_start();
+require_once(__DIR__ . '/includes/classes/RequestGuard.php');
+if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] !== 'GET' && $_SERVER['REQUEST_METHOD'] !== 'HEAD') {
+	RequestGuard::requireMutation();
+}
 if ((!isset($_SESSION['username'])) || (!isset($_SESSION['userID']))){
 	header('location: login.php'); // If they aren't logged in, send them to login page.
 } elseif (!isset($_SESSION['callsign'])) {
@@ -19,43 +23,45 @@ if (isset($_POST['action'])){
 
 	if ($_POST['action'] == "changMode") {
 		if ($_POST['orp_Mode'] == "advanced") {
-			// Setup Advanced Mode, create DB table and update setting to switch to Advanced mode.
-
-			$new_table_sql = "CREATE TABLE IF NOT EXISTS advanced (
-			    keyID	TEXT	NOT NULL	PRIMARY KEY,
-			    value	TEXT	NOT NULL
-			);";
-			$new_query = $Database->insert($new_table_sql);	
-
-			$sql = "UPDATE settings SET value='advanced' WHERE keyID='orp_Mode'";
-			$query = $Database->update($sql);	
-
-			$msgText = "Open Repeater has been set to Advanced mode.";
-			$alert = '<div class="alert alert-success"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+			if ($Database->ensure_advanced_table() === true && $Database->update_existing_setting('orp_Mode', 'advanced') === true) {
+				$msgText = "Advanced mode is stored. A rebuild writes this text to the repeater configuration.";
+				$alert = '<div class="alert alert-success"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+			} else {
+				$msgText = "Advanced mode was not written. The previous rows were left unchanged.";
+				$alert = '<div class="alert alert-error"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+			}
 
 
 		} else if ($_POST['orp_Mode'] == "repeater") {
-			// Change mode back to standard ORP mode
-			$sql = "UPDATE settings SET value='repeater' WHERE keyID='orp_Mode'";
-			$query = $Database->update($sql);	
-
-			$msgText = "Open Repeater has been reverted back to standard repeater mode. Please rebuild your configuration files.";
-			$alert = '<div class="alert alert-success"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+			if ($Database->update_existing_setting('orp_Mode', 'repeater') === true) {
+				$msgText = "Open Repeater has been reverted back to standard repeater mode. Please rebuild your configuration files.";
+				$alert = '<div class="alert alert-success"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+			} else {
+				$msgText = "Repeater mode was not written. The previous rows were left unchanged.";
+				$alert = '<div class="alert alert-error"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+			}
 
 		}
 
 
 	} else if ($_POST['action'] == "update_advanced") {
-		foreach($_POST as $key=>$value){  
-			if ($key != "action") {
-				$sql = "INSERT OR REPLACE INTO advanced (keyID, value) VALUES ('$key', '$value');";
-				$query = $Database->insert($sql);
+		$advancedRows = array();
+		foreach($_POST as $key=>$value){
+			if ($key === 'action' || $key === 'csrf_token' || !is_string($key) || !is_string($value)) {
+				continue;
 			}
+			if (!preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $key)) {
+				continue;
+			}
+			$advancedRows[$key] = $value;
 		}
-		
-		$msgText = "The settings have been updated successfully!";
-		$alert = '<div class="alert alert-success"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
-	
+		if ($Database->write_advanced_rows($advancedRows) === true) {
+			$msgText = "The settings have been updated successfully!";
+			$alert = '<div class="alert alert-success"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+		} else {
+			$msgText = "The advanced text was not written. The previous rows were left unchanged.";
+			$alert = '<div class="alert alert-error"><button type="button" class="close" data-dismiss="alert">×</button>'.$msgText.'</div>';
+		}
 	}
 }
 
@@ -76,7 +82,7 @@ if (isset($alert)) { echo $alert; }
 
 ?>
 <div class="alert alert-danger">
-<strong>NOTE: </strong> Advanced mode is not intended for novice users. It is still under development and some functions may not work as expected.
+<strong>NOTE: </strong> Advanced mode is not intended for novice users. It is still under development and some functions may not work as expected. The text below is published as written. A missing Pi-Repeater board or a missing sound card does not get the degraded fallback.
 </div>
 <?php
 
@@ -122,7 +128,7 @@ switch ($settings['orp_Mode']) {
 							  </div>
 
 							<legend>Custom GPIO Config</legend>
-								  	<p>When defining your GPIO ports below, make sure to reference them in the correct locations above. Below they are just refer to by number (i.e. "22") and above they are prefixed with "gpio" (i.e. "gpio22").</p>
+								  	<p>This box is copied as written. A BCM line belongs in svxlink.conf as PTT_GPIOD_LINE or SQL_GPIOD_LINE on /dev/gpiochip0. A gpioN token in this box is a sysfs number, not a BCM number, and on a 6.x kernel it is not BCM N.</p>
 
 							  <div class="control-group">
 								  <div style="width: auto; margin-right: 10px;">
