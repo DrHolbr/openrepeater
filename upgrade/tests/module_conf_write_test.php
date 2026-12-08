@@ -177,6 +177,33 @@ if (orp_failure_notice('', '', $missing->moduleConflict()) !== 'module_missing=G
 if (orp_failure_notice('', '7', '') !== 'module_id=7' || orp_failure_notice('', '', '') !== 'publish_failed=1') {
 	fail('existing publish notices changed');
 }
+file_put_contents($fixture . '/var/www/openrepeater/modules/AlertMode/build_config.php', <<<'PHP'
+<?php
+$name = 'access_denied';
+$cur_mod['svxlinkName'] = 'access_denied';
+$prompts = array('access_denied' => 'no');
+foreach ($prompts as $name => $text) {
+	$ignored = $text;
+}
+$module_config_array['ModuleAlertMode'] = array(
+	'NAME' => 'AlertMode',
+	'ID' => $cur_mod['svxlinkID'],
+	'TIMEOUT' => '60',
+	'PLUGIN_NAME' => 'Tcl',
+);
+PHP
+);
+$scoped = new SVXLink(array(), array(), array(
+	array('moduleEnabled' => '1', 'svxlinkName' => 'AlertMode', 'svxlinkID' => '74', 'moduleKey' => '74'),
+));
+$scoped->write_module_configs();
+$alertConf = $fixture . '/etc/svxlink/svxlink.d/ModuleAlertMode.conf';
+$alertText = is_file($alertConf) ? file_get_contents($alertConf) : false;
+$listed = $scoped->build_module_list();
+if ($scoped->publishFailed() || $alertText === false || strpos($alertText, 'PLUGIN_NAME=Tcl') === false || is_file($fixture . '/etc/svxlink/svxlink.d/Moduleaccess_denied.conf') || ($listed['MODULES'] ?? '') !== 'ModuleAlertMode') {
+	fail('AlertMode build file overwrote the published module name: ' . json_encode($listed) . ' ' . $alertText);
+}
+echo "ok: a module build file cannot rename the published conf or MODULES entry\n";
 if (isset($evil)) {
 	// The bad filename is not a destination the writer accepts.
 }

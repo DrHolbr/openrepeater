@@ -10,6 +10,19 @@ class Modules {
 	public $modulesUploadTempDir;
 	private $includes_path;
 	private $core_modules = ['Help','Parrot','EchoLink'];
+
+	// help, HELP, and Echolink are not separate modules from the payload copies.
+	private function coreNameVariant($name) {
+		if (!is_string($name) || $name === '') {
+			return null;
+		}
+		foreach ($this->core_modules as $core) {
+			if (strcasecmp($name, $core) === 0 && $name !== $core) {
+				return $core;
+			}
+		}
+		return null;
+	}
 	
 	// SVXLink Locations
 	private $svxlink_events_d_path = '/usr/share/svxlink/events.d/';
@@ -252,6 +265,9 @@ class Modules {
 					if ($unzip == true) {
 						### SUCCESSFUL UNZIP ###
 						$install_results = $this->install_module($this->modulesUploadTempDir);
+						if (is_array($install_results) && isset($install_results['msgType']) && $install_results['msgType'] === 'error') {
+							return $install_results;
+						}
 						if ( is_array($install_results) ) {
 							if (isset($install_results['Module_Info']['display_name'])) {
 								$currDisplayName = trim($install_results['Module_Info']['display_name']);
@@ -626,6 +642,14 @@ class Modules {
 
 		if ( isset($mod_ini_array['Module_Info']['mod_name']) ) {
 			$svxlink_name = trim($mod_ini_array['Module_Info']['mod_name']);
+			$coreVariant = $this->coreNameVariant($svxlink_name);
+			if ($coreVariant !== null) {
+				$this->removeModuleTree($tempModulePath);
+				return array(
+					'msgType' => 'error',
+					'msgText' => $svxlink_name . ' is a case-variant of the core module ' . $coreVariant . ' and cannot be uploaded.'
+				);
+			}
 			if (!preg_match('/^[A-Za-z][A-Za-z0-9_]{0,31}$/', $svxlink_name) || in_array($svxlink_name, $this->core_modules, true)) {
 				$this->removeModuleTree($tempModulePath);
 				return false;

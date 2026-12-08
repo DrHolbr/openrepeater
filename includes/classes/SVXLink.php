@@ -97,6 +97,19 @@ class SVXLink {
 		}
 	}
 
+	// The included build file must not share this method's variables.
+	// AlertMode loops `foreach ($prompts as $name => ...)` and would otherwise
+	// publish Moduleaccess_denied.conf.
+	private function loadModuleBuild($file, $cur_mod) {
+		$load = static function ($file, $cur_mod) {
+			$module_config_array = array();
+			include $file;
+			return is_array($module_config_array) ? $module_config_array : array();
+		};
+		$built = $load($file, $cur_mod);
+		return is_array($built) ? $built : array();
+	}
+
 	public function build_module_list() {
 
 		$this->write_module_configs();
@@ -147,9 +160,9 @@ class SVXLink {
 						$this->publishFailed = true;
 						return;
 					}
-					include($mod_build_file);
-				} elseif ($token && file_exists($mod_build_file)) {
-					include($mod_build_file);
+					$module_config_array = $this->loadModuleBuild($mod_build_file, $cur_mod);
+				} elseif ($token && file_exists($mod_build_file) && !is_link($mod_build_file)) {
+					$module_config_array = $this->loadModuleBuild($mod_build_file, $cur_mod);
 				} else {
 					$module_config_array['Module'.$name] = [
 						'NAME' => $name,
@@ -158,6 +171,9 @@ class SVXLink {
 					];
 				}
 
+				// The build file has its own $name. The published file is the
+				// module row, not whatever that file assigned.
+				$name = isset($cur_mod['svxlinkName']) ? (string) $cur_mod['svxlinkName'] : '';
 				$this->modulesListArray[] = 'Module'.$name;
 				$this->write_config($module_config_array, 'Module'.$name.'.conf', 'ini');
 			} 

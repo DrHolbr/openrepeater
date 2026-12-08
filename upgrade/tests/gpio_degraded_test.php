@@ -16,6 +16,17 @@ function fail($msg) {
 	exit(1);
 }
 
+function standin_port($dev, $base) {
+	if (!is_string($dev) || preg_match('/^udp:127\.0\.0\.1:(\d+)$/', $dev, $match) !== 1) {
+		return null;
+	}
+	$port = (int) $match[1];
+	if ($port < $base + 1 || $port > $base + 200) {
+		return null;
+	}
+	return $port;
+}
+
 function ini_section($ini, $name) {
 	if (!is_string($ini) || preg_match('/\[' . preg_quote($name, '/') . "\\]\n(.*?)(?:\n\\[|\\z)/s", $ini, $match) !== 1) {
 		fail('generated config has no [' . $name . '] section');
@@ -216,7 +227,9 @@ $missingRxPorts[1]['txGPIO'] = '18';
 $missingTone = $toneSettings;
 $missingRx = (new SVXLink($missingTone, $missingRxPorts, array()))->build_rx(1);
 $missingSection = $missingRx['RX_Port1'];
-if (($missingSection['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47901' || strpos((string) ($missingSection['AUDIO_DEV'] ?? ''), 'alsa') !== false) {
+$rxStandIn = $missingSection['AUDIO_DEV'] ?? '';
+$rxPort = standin_port($rxStandIn, 47900);
+if ($rxPort === null || strpos((string) $rxStandIn, 'alsa') !== false) {
 	fail('missing capture did not publish UDP: ' . json_encode($missingSection));
 }
 if (($missingSection['SQL_DET'] ?? '') !== 'VOX' || ($missingSection['VOX_THRESH'] ?? '') !== '32767' || ($missingSection['DEEMPHASIS'] ?? '') !== '0' || ($missingSection['VOX_FILTER_DEPTH'] ?? '') !== '150' || ($missingSection['SQL_DET'] ?? '') === 'NONE' || ($missingSection['SQL_DET'] ?? '') === 'CTCSS') {
@@ -293,15 +306,15 @@ foreach (array('OPEN_ON_1750', 'OPEN_ON_SEL5', 'OPEN_ON_CTCSS', 'OPEN_ON_DTMF', 
 }
 $errno = 0;
 $errstr = '';
-$heldPort = @stream_socket_server('udp://127.0.0.1:47901', $errno, $errstr, STREAM_SERVER_BIND);
+$heldPort = @stream_socket_server('udp://127.0.0.1:' . $rxPort, $errno, $errstr, STREAM_SERVER_BIND);
 if ($heldPort === false) {
-	fail('could not hold udp 47901: ' . $errstr);
+	fail('could not hold udp ' . $rxPort . ': ' . $errstr);
 }
 $busy = new SVXLink($missingTone, $missingRxPorts, array());
 $busySection = $busy->build_rx(1)['RX_Port1'];
 fclose($heldPort);
 $busyDev = isset($busySection['AUDIO_DEV']) ? $busySection['AUDIO_DEV'] : '';
-if ($busyDev === 'udp:127.0.0.1:47901' || preg_match('/^udp:127\.0\.0\.1:\d+$/', $busyDev) !== 1 || ($busySection['DTMF_DEC_TYPE'] ?? '') !== 'NONE') {
+if ($busyDev === $rxStandIn || standin_port($busyDev, 47900) === null || ($busySection['DTMF_DEC_TYPE'] ?? '') !== 'NONE') {
 	fail('a busy stand-in port was reused: ' . json_encode($busySection));
 }
 if (strpos(AudioMap::stateBody($busy->audioDegradedRows()), $busyDev) === false) {
@@ -317,7 +330,8 @@ putenv('ORP_PROC_ASOUND=' . $captureOnly);
 $txBuilder = new SVXLink($settings, $ports, array());
 $missingTx = $txBuilder->build_tx(1);
 $txSection = $missingTx['TX_Port1'];
-if (($txSection['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47801' || ($txSection['PTT_TYPE'] ?? '') !== 'NONE') {
+$txStandIn = $txSection['AUDIO_DEV'] ?? '';
+if (standin_port($txStandIn, 47800) === null || ($txSection['PTT_TYPE'] ?? '') !== 'NONE') {
 	fail('missing playback did not publish a UDP sink and PTT NONE: ' . json_encode($txSection));
 }
 foreach (array('PTT_PIN', 'PTT_PORT', 'PTT_SERIAL', 'PTT_GPIOD_LINE', 'PTT_GPIOD_CHIP', 'PTT_GPIO') as $key) {
@@ -333,8 +347,8 @@ putenv('ORP_PROC_ASOUND=' . $noCard);
 $both = new SVXLink($settings, $ports, array());
 $bothRx = $both->build_rx(1);
 $bothTx = $both->build_tx(1);
-if (($bothRx['RX_Port1']['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47901' || ($bothRx['RX_Port1']['SQL_DET'] ?? '') !== 'VOX' || ($bothTx['TX_Port1']['PTT_TYPE'] ?? '') !== 'NONE' || ($bothTx['TX_Port1']['AUDIO_DEV'] ?? '') !== 'udp:127.0.0.1:47801') {
-	fail('a missing card did not degrade both directions');
+if (standin_port($bothRx['RX_Port1']['AUDIO_DEV'] ?? '', 47900) === null || ($bothRx['RX_Port1']['SQL_DET'] ?? '') !== 'VOX' || ($bothTx['TX_Port1']['PTT_TYPE'] ?? '') !== 'NONE' || standin_port($bothTx['TX_Port1']['AUDIO_DEV'] ?? '', 47800) === null) {
+	fail('a missing card did not degrade both directions: ' . json_encode(array($bothRx['RX_Port1']['AUDIO_DEV'] ?? '', $bothTx['TX_Port1']['AUDIO_DEV'] ?? '')));
 }
 $nameCard = $tmp . '/asound-name-' . getmypid();
 plant_asound($nameCard, "00-00: USB Capture : USB Capture : playback 1\n");

@@ -23,18 +23,18 @@ function fail($msg) {
 	exit(1);
 }
 
-function run_pico($wav, $settings) {
+function run_pico($wav, $settings, $text) {
 	$method = new ReflectionMethod('TTS', 'synth_pic02wave');
 	$method->setAccessible(true);
-	return $method->invoke(null, 'hello repeater', $wav, $settings);
+	return $method->invoke(null, $text, $wav, $settings);
 }
 
 $wav = $work . '/out.wav';
-if (run_pico($wav, array('tts_pic02wave_voice' => 'default')) !== true) {
+if (run_pico($wav, array('tts_pic02wave_voice' => 'default'), 'hello repeater') !== true) {
 	fail('default voice did not synthesize');
 }
 $lines = file($argvLog, FILE_IGNORE_NEW_LINES);
-if ($lines !== array('-l', 'en-US', '-w', $wav, 'hello repeater')) {
+if ($lines !== array('-l', 'en-US', '-w', $wav, '--', 'hello repeater')) {
 	fail('default voice argv was ' . json_encode($lines));
 }
 if (file_get_contents($wav) !== 'R') {
@@ -42,11 +42,11 @@ if (file_get_contents($wav) !== 'R') {
 }
 
 $wavGb = $work . '/gb.wav';
-if (run_pico($wavGb, array('tts_pic02wave_voice' => 'en-GB')) !== true) {
+if (run_pico($wavGb, array('tts_pic02wave_voice' => 'en-GB'), '--wave=not-an-option') !== true) {
 	fail('en-GB did not synthesize');
 }
 $lines = file($argvLog, FILE_IGNORE_NEW_LINES);
-if ($lines !== array('-l', 'en-GB', '-w', $wavGb, 'hello repeater')) {
+if ($lines !== array('-l', 'en-GB', '-w', $wavGb, '--', '--wave=not-an-option')) {
 	fail('en-GB argv was ' . json_encode($lines));
 }
-echo "ok: pico2wave is called with -l, -w, and the text\n";
+echo "ok: pico2wave is called with -l, -w, --, and the text\n";

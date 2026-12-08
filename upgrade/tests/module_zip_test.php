@@ -337,4 +337,15 @@ echo "ok: activated module files are root-owned and not writable by www-data or 
 echo "ok: a www-data edit to the uploaded copy does not change what SvxLink loads\n";
 echo "ok: a symlink inside a module is refused\n";
 echo "ok: deactivation removes only the files activation installed\n";
+$case = $work . '/casehelp/';
+mkdir($case . 'svxlink/events.d', 0755, true);
+mkdir($case . 'svxlink/modules.d', 0755, true);
+file_put_contents($case . 'info.ini', "[Module_Info]\nmod_name = help\n");
+file_put_contents($case . 'build_config.php', "<?php\n");
+$caseResult = $modules->install_module($case);
+$caseText = is_array($caseResult) && isset($caseResult['msgText']) ? $caseResult['msgText'] : '';
+if (!is_array($caseResult) || ($caseResult['msgType'] ?? '') !== 'error' || $caseText !== 'help is a case-variant of the core module Help and cannot be uploaded.' || is_dir($modulesDir . '/help')) {
+	zip_fail('help was accepted as an upload: ' . json_encode($caseResult));
+}
+echo "ok: a case-variant of a core module is refused at upload\n";
 exit(0);

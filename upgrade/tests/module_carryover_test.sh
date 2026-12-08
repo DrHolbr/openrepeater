@@ -92,6 +92,7 @@ orp_mkdir "$good/var/www/openrepeater/modules/AlertMode/svxlink/modules.d" \
 	"$good/var/lib/openrepeater/module-install" \
 	"$good/outside"
 printf '<?php\n// UPLOADED_ALERT\n' > "$good/var/www/openrepeater/modules/AlertMode/build_config.php"
+printf 'tone\n' > "$good/var/www/openrepeater/modules/AlertMode/beep..wav"
 printf 'PROC_ALERT\n' > "$good/var/www/openrepeater/modules/AlertMode/svxlink/modules.d/ModuleAlertMode.tcl"
 printf '<?php\n// ONLY_OLD\n' > "$good/var/www/openrepeater/modules/EchoLink/build_config.php"
 printf 'PROC_ALERT\n' > "$good/usr/local/share/svxlink/modules.d/ModuleAlertMode.tcl"
@@ -111,7 +112,8 @@ alert="$good/var/www/openrepeater/modules/AlertMode/build_config.php"
 core="$good/var/www/openrepeater/modules/EchoLink/build_config.php"
 tcl="$good/usr/local/share/svxlink/modules.d/ModuleAlertMode.tcl"
 list="$good/var/lib/openrepeater/module-install/AlertMode.list"
-if [ ! -f "$alert" ] || [ -L "$alert" ] || ! grep -q 'UPLOADED_ALERT' "$alert"; then
+if [ ! -f "$alert" ] || [ -L "$alert" ] || ! grep -q 'UPLOADED_ALERT' "$alert" \
+	|| [ "$(cat "$good/var/www/openrepeater/modules/AlertMode/beep..wav")" != "tone" ]; then
 	echo "FAIL: uploaded AlertMode was not carried into the new web tree" >&2
 	exit 1
 fi
@@ -240,3 +242,24 @@ if [ ! -L "$modlink/var/www/openrepeater/modules" ] \
 	exit 1
 fi
 echo "ok: a symlinked modules directory is refused and uploads are kept"
+
+hidden="$tmp/hidden"
+seed_identity "$hidden"
+orp_mkdir "$hidden/var/www/openrepeater/modules/AlertMode"
+printf 'KEEP_ALERT\n' > "$hidden/var/www/openrepeater/modules/AlertMode/build_config.php"
+printf 'no\n' > "$hidden/var/www/openrepeater/modules/AlertMode/.htaccess"
+set +e
+run_install "$hidden" >"$tmp/hidden.out" 2>"$tmp/hidden.err"
+rc=$?
+set -e
+if [ "$rc" -eq 0 ] || ! grep -q 'modules/AlertMode contains a symbolic link or a name the upload would refuse' "$tmp/hidden.err"; then
+	echo "FAIL: .htaccess inside a module was not refused rc=$rc" >&2
+	cat "$tmp/hidden.err" >&2 || true
+	exit 1
+fi
+if [ "$(cat "$hidden/var/www/openrepeater/modules/AlertMode/build_config.php")" != "KEEP_ALERT" ] \
+	|| compgen -G "$hidden/var/www/openrepeater.previous.*" >/dev/null; then
+	echo "FAIL: the .htaccess refusal moved the live modules" >&2
+	exit 1
+fi
+echo "ok: a module file the upload would refuse is rejected before the web tree moves"

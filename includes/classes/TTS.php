@@ -167,7 +167,7 @@ class TTS {
 			$lang = 'en-US';
 		}
 		// Trixie's pico2wave exits 1 unless -w names the output file.
-		$cmd = escapeshellarg($pic02wave).' -l '.escapeshellarg($lang).' -w '.escapeshellarg($raw_wav).' '.escapeshellarg($text).' 2>/dev/null';
+		$cmd = escapeshellarg($pic02wave).' -l '.escapeshellarg($lang).' -w '.escapeshellarg($raw_wav).' -- '.escapeshellarg($text).' 2>/dev/null';
 		@exec($cmd, $o, $rc);
 		$ok = ($rc === 0 && file_exists($raw_wav) && filesize($raw_wav) > 0);
 		self::logln('pico2wave '.($ok ? 'OK' : 'FAIL rc='.$rc).' -> '.basename($raw_wav));

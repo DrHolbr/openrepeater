@@ -18,10 +18,16 @@ fi
 tmp=$(orp_mktemp_dir)
 trap 'sudo chown -R "$(id -u):$(id -g)" "$tmp" 2>/dev/null || true; orp_cleanup_fixture "$tmp"' EXIT
 awk '
-	/^copy_tree_nofollow\(\)/ { grab=1 }
+	/^orp_module_tree_ok\(\)/ { grab=1 }
+	grab { print }
+	grab && /^}/ && seen_copy { exit }
+	/^copy_tree_nofollow\(\)/ && grab { seen_copy=1 }
+' "$ROOT_DIR/upgrade/install-orp-ui.sh" > "$tmp/fn.sh"
+awk '
+	/^chown_published_web\(\)/ { grab=1 }
 	grab { print }
 	grab && /^}/ { exit }
-' "$ROOT_DIR/upgrade/install-orp-ui.sh" > "$tmp/fn.sh"
+' "$ROOT_DIR/upgrade/install-orp-ui.sh" >> "$tmp/fn.sh"
 # shellcheck disable=SC1091
 . "$tmp/fn.sh"
 
@@ -40,7 +46,7 @@ orp_fixture_traverse "$tmp"
 # Root-owned parent: www-data cannot replace the directory during the pause.
 pause=$tmp/pause
 : > "$pause"
-sudo env ORP_CARRY_PAUSE_FILE="$pause" bash -c "source '$ROOT_DIR/upgrade/lib/bench-target.sh'; source '$tmp/fn.sh'; copy_tree_nofollow '$src' '$dest'" >"$tmp/copy.out" 2>"$tmp/copy.err" &
+sudo env ORP_TEST_MODE=1 ORP_TEST_TMPDIR="${ORP_TEST_TMPDIR}" ORP_CARRY_PAUSE_FILE="$pause" bash -c "source '$ROOT_DIR/upgrade/lib/bench-target.sh'; source '$tmp/fn.sh'; copy_tree_nofollow '$src' '$dest' >'$tmp/copy.out' 2>'$tmp/copy.err'" &
 copier=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 20 30 40 50; do
 	[ -f "${pause}.ready" ] && break
@@ -90,7 +96,7 @@ echo "ok: www-data cannot swap a module directory while the new tree is root-own
 sudo rm -rf "$dest"
 : > "$pause"
 rm -f "${pause}.ready"
-sudo env ORP_CARRY_PAUSE_FILE="$pause" bash -c "source '$ROOT_DIR/upgrade/lib/bench-target.sh'; source '$tmp/fn.sh'; copy_tree_nofollow '$src' '$dest'" >"$tmp/swap.out" 2>"$tmp/swap.err" &
+sudo env ORP_TEST_MODE=1 ORP_TEST_TMPDIR="${ORP_TEST_TMPDIR}" ORP_CARRY_PAUSE_FILE="$pause" bash -c "source '$ROOT_DIR/upgrade/lib/bench-target.sh'; source '$tmp/fn.sh'; copy_tree_nofollow '$src' '$dest' >'$tmp/swap.out' 2>'$tmp/swap.err'" &
 copier=$!
 for _ in 1 2 3 4 5 6 7 8 9 10 20 30 40 50; do
 	[ -f "${pause}.ready" ] && break
@@ -123,3 +129,40 @@ if [ -L "$dest" ]; then
 	exit 1
 fi
 echo "ok: a symlink swapped in after mkdir is not extracted through and is removed"
+
+# During chown, a directory must be given to www-data only after the files
+# under it. A swap of that directory for a symlink must not retarget a
+# root-owned 0600 file.
+web=$tmp/web
+secret_dir=$tmp/secret-dir
+iterations=15
+round=0
+while [ "$round" -lt "$iterations" ]; do
+	round=$((round + 1))
+	sudo rm -rf "$web" "$secret_dir"
+	sudo mkdir -p "$web/modules/Sub" "$secret_dir"
+	printf 'payload\n' | sudo tee "$web/modules/Sub/payload" >/dev/null
+	printf 'SECRET\n' | sudo tee "$secret_dir/payload" >/dev/null
+	sudo chown -R root:root "$web" "$secret_dir"
+	sudo chmod 755 "$web" "$web/modules" "$web/modules/Sub" "$secret_dir"
+	sudo chmod 600 "$secret_dir/payload"
+	orp_fixture_traverse "$tmp"
+	sudo -u www-data bash -c '
+		sub=$1
+		secret=$2
+		for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+			if [ -d "$sub" ] && [ ! -L "$sub" ]; then
+				rm -rf "$sub" 2>/dev/null && ln -s "$secret" "$sub" 2>/dev/null || true
+			fi
+		done
+	' bash "$web/modules/Sub" "$secret_dir" &
+	racer=$!
+	sudo bash -c "source '$tmp/fn.sh'; chown_published_web '$web'"
+	wait "$racer" || true
+	owner=$(sudo stat -c '%u:%a' "$secret_dir/payload")
+	if [ "$owner" != "0:600" ]; then
+		echo "FAIL: chown followed a swapped directory on iteration $round ($owner)" >&2
+		exit 1
+	fi
+done
+echo "ok: chown -depth does not hand a root-owned 0600 file to www-data ($iterations iterations)"

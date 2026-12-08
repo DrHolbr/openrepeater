@@ -123,6 +123,12 @@ fail_closed() {
 		cp -a "${backup_root}/etc/nginx/sites-enabled/default" "$(p /etc/nginx/sites-enabled/default)"
 	fi
 	restore_courtesy_preseed
+	if [ -n "${STAMP:-}" ]; then
+		snap=$(p "/var/lib/openrepeater/module-carry.${STAMP}")
+		if [ -d "$snap" ] && [ ! -L "$snap" ]; then
+			rm -rf -- "$snap"
+		fi
+	fi
 	exit "$rc"
 }
 
@@ -235,7 +241,28 @@ orp_refuse_module_entries() {
 			echo "refused: modules/${name} is a case-variant of a core module" >&2
 			exit 6
 		fi
+		if ! orp_core_module "$name" && ! orp_module_tree_ok "$src"; then
+			echo "refused: modules/${name} contains a symbolic link or a name the upload would refuse" >&2
+			exit 6
+		fi
 	done < <(find -P "$modules" -mindepth 1 -maxdepth 1 -printf '%f\0')
+}
+
+# The upload rule (Modules.php zipEntryAllowed): each component matches
+# ^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$, and only regular files and directories.
+orp_module_tree_ok() {
+	python3 -B - "$1" <<'PY2'
+import os, re, stat, sys
+ok = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,80}\Z")
+top = sys.argv[1]
+for base, dirs, files in os.walk(top, followlinks=False):
+    for name in dirs + files:
+        if not ok.match(name):
+            sys.exit(1)
+        mode = os.lstat(os.path.join(base, name)).st_mode
+        if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode)):
+            sys.exit(1)
+PY2
 }
 
 copy_tree_nofollow() {
@@ -243,17 +270,19 @@ copy_tree_nofollow() {
 	if [ -L "$src" ] || [ ! -d "$src" ]; then
 		return 1
 	fi
-	if find -P "$src" -xdev -type l -print -quit | grep -q .; then
-		return 1
-	fi
-	while IFS= read -r rel; do
-		[ -n "$rel" ] || continue
-		case "$rel" in
-			.*|*/.*|*..*|*' '*|*$'\n'*|*$'\t'*|*//*) return 1 ;;
-		esac
-	done < <(cd "$src" && find -P . -mindepth 1 -print | sed 's|^\./||')
+	orp_module_tree_ok "$src" || return 1
 	mkdir "$dest"
-	pause=${ORP_CARRY_PAUSE_FILE:-}
+	pause=
+	if [ "${ORP_TEST_MODE:-}" = 1 ]; then
+		pause=${ORP_CARRY_PAUSE_FILE:-}
+		case "$pause" in
+			"${ORP_TEST_TMPDIR:-}"/*) ;;
+			*) pause= ;;
+		esac
+		case "$pause" in
+			*..*) pause= ;;
+		esac
+	fi
 	if [ -n "$pause" ]; then
 		: > "${pause}.ready"
 		while [ -e "$pause" ]; do
@@ -279,15 +308,80 @@ copy_tree_nofollow() {
 	bench_publish_tree_modes "$dest"
 }
 
-carry_uploaded_modules() {
-	local prev name src dest
-	prev="${web}.previous.${STAMP}/modules"
-	if [ -L "$prev" ]; then
+# Copy non-core modules into a root-only directory before the live tree moves.
+# The later publish copies that snapshot, not .previous, so a www-data change
+# after the scan is not what gets installed.
+snapshot_uploaded_modules() {
+	local live snap name src dest
+	live=$(p /var/www/openrepeater/modules)
+	snap=$(p "/var/lib/openrepeater/module-carry.${STAMP}")
+	if [ ! -e "$live" ] && [ ! -L "$live" ]; then
+		return 0
+	fi
+	if [ -L "$live" ]; then
 		echo "refused: the modules directory is a symbolic link" >&2
 		exit 6
 	fi
-	if [ ! -d "$prev" ]; then
-		return 0
+	if [ ! -d "$live" ]; then
+		echo "refused: the modules path is not a directory" >&2
+		exit 6
+	fi
+	orp_refuse_module_entries "$live"
+	if [ -e "$snap" ] || [ -L "$snap" ]; then
+		echo "refused: the module carry snapshot already exists" >&2
+		exit 6
+	fi
+	mkdir -m 700 "$snap"
+	if [ "$(id -u)" -eq 0 ]; then
+		chown root:root "$snap"
+	fi
+	chmod 700 "$snap"
+	while IFS= read -r -d '' name; do
+		[ -n "$name" ] || continue
+		src="$live/$name"
+		if [ -L "$src" ] || [ ! -d "$src" ]; then
+			continue
+		fi
+		if orp_core_module "$name"; then
+			continue
+		fi
+		dest="$snap/$name"
+		if ! copy_tree_nofollow "$src" "$dest"; then
+			rm -rf -- "$snap"
+			echo "refused: modules/${name} contains a symbolic link or a name the upload would refuse" >&2
+			exit 6
+		fi
+	done < <(find -P "$live" -mindepth 1 -maxdepth 1 -printf '%f\0')
+}
+
+remove_module_snapshot() {
+	local snap
+	snap=$(p "/var/lib/openrepeater/module-carry.${STAMP}")
+	if [ -d "$snap" ] && [ ! -L "$snap" ]; then
+		rm -rf -- "$snap"
+	fi
+}
+
+chown_published_web() {
+	# -depth: a directory is handed to www-data only after everything under
+	# it, so no later path in the batch crosses a www-data-owned directory.
+	find -P "$1" -xdev -depth ! -type l -exec chown -h www-data:www-data {} +
+}
+
+carry_uploaded_modules() {
+	local prev name src dest snap
+	snap=$(p "/var/lib/openrepeater/module-carry.${STAMP}")
+	if [ -d "$snap" ] && [ ! -L "$snap" ]; then
+		prev=$snap
+	else
+		prev="${web}.previous.${STAMP}/modules"
+		if [ -L "$prev" ]; then
+			echo "refused: the modules directory is a symbolic link" >&2
+			exit 6
+		fi
+		if [ ! -d "$prev" ]; then
+			return 0
+		fi
 	fi
 	orp_refuse_module_entries "$prev"
 	while IFS= read -r -d '' name; do
@@ -311,6 +405,7 @@ carry_uploaded_modules() {
 			exit 6
 		fi
 	done < <(find -P "$prev" -mindepth 1 -maxdepth 1 -printf '%f\0')
+	remove_module_snapshot
 }
 
 # Classification is read-only. A refusal exits before the nginx trap is armed
@@ -472,6 +567,7 @@ case "$(bench_lstat_kind "$web")" in
 	dir)
 		# Replace the directory inode. Do not extract or chown through
 		# symlinks the web user may have planted inside the old tree.
+		snapshot_uploaded_modules
 		mv "$web" "${web}.previous.${STAMP}"
 		;;
 esac
@@ -500,7 +596,7 @@ bench_publish_tree_modes "$web"
 # cannot swap a carried directory for a symlink under root's tar.
 carry_uploaded_modules
 if [ "${ORP_INSTALL_OFFLINE:-0}" != 1 ]; then
-	find -P "$web" -xdev ! -type l -exec chown -h www-data:www-data {} +
+	chown_published_web "$web"
 fi
 bench_chown www-data:www-data "$web"
 install_web_anchor() {
